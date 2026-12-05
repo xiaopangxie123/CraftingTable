@@ -1,0 +1,117 @@
+use serde::{Deserialize, Serialize};
+
+/// 便签，序列化为前端使用的 camelCase 字段（createdAt / updatedAt）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Note {
+    pub id: i64,
+    pub title: String,
+    pub content: String,
+    pub tags: Vec<String>,
+    pub category: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// 临时便签：只存在于 Rust 内存，不写 SQLite
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TempNote {
+    pub id: i64,
+    pub title: String,
+    pub content: String,
+    pub tags: Vec<String>,
+    pub category: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// 临时文件台条目，序列化为前端使用的 camelCase 字段
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TempFile {
+    pub id: i64,
+    pub name: String,
+    pub original_path: String,
+    pub stored_path: String,
+    pub size: i64,
+    pub is_dir: bool,
+    pub created_at: i64,
+}
+
+/// 剪贴板历史条目，序列化为前端使用的 camelCase 字段
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipItem {
+    pub id: i64,
+    pub content: String,
+    pub created_at: i64,
+}
+
+/// 应用设置，序列化为前端使用的 camelCase 字段
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub global_shortcut: String,
+    pub theme: String,
+    /// 是否随 Windows 登录自动启动
+    pub auto_start: bool,
+    pub clipboard_limit: i64,
+    pub clipboard_auto_paste: bool,
+    pub ai_enabled: bool,
+    pub ai_endpoint: String,
+    pub ai_model: String,
+    pub ai_api_key: String,
+    pub share_port: i64,
+    pub share_ttl_minutes: i64,
+    pub share_tunnel_enabled: bool,
+    pub share_tunnel_url: String,
+    /// 分享链接是否仅可下载一次
+    pub share_one_time: bool,
+    /// 分享是否永久有效（忽略有效期分钟数）
+    pub share_permanent: bool,
+    /// 边缘感应宽度（逻辑像素）
+    pub edge_sense_width: i64,
+    /// 边缘触发延迟（毫秒）
+    pub edge_trigger_delay_ms: i64,
+    /// 本地习惯统计开关
+    pub habit_stats_enabled: bool,
+    /// 习惯提示开关，默认开启
+    pub habit_hint_enabled: bool,
+}
+
+/// 本地习惯摘要，统计近 30 天的功能、时段与导出目录偏好
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HabitSummary {
+    pub event_count: i64,
+    pub top_feature: Option<String>,
+    pub top_hour: Option<i64>,
+    pub top_export_dir: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            global_shortcut: "Alt+Space".to_string(),
+            theme: "system".to_string(),
+            auto_start: false,
+            clipboard_limit: 100,
+            clipboard_auto_paste: false,
+            ai_enabled: false,
+            ai_endpoint: String::new(),
+            ai_model: String::new(),
+            ai_api_key: String::new(),
+            share_port: 8787,
+            share_ttl_minutes: 30,
+            share_tunnel_enabled: false,
+            share_tunnel_url: String::new(),
+            share_one_time: true,
+            share_permanent: false,
+            edge_sense_width: 8,
+            edge_trigger_delay_ms: 150,
+            habit_stats_enabled: false,
+            habit_hint_enabled: true,
+        }
+    }
+}

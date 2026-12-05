@@ -1,0 +1,211 @@
+/// 主题档位：跟随系统 / 浅色 / 深色
+export type Theme = 'system' | 'light' | 'dark'
+
+/// 外壳中的四个视图标识
+export type TabKey = 'notes' | 'files' | 'clipboard' | 'actions'
+
+/// 自定义功能按键的执行类型
+export type QuickActionType = 'run_command' | 'open_url' | 'open_path'
+
+/// 自定义功能按键
+export interface QuickAction {
+  id: number
+  label: string
+  actionType: QuickActionType
+  target: string
+  createdAt: number
+}
+
+/// 便签编辑器模式
+export type ViewMode = 'edit' | 'preview'
+
+/// 便签来源：临时内存 / 永久 SQLite
+export type NoteKind = 'temp' | 'permanent'
+
+/// 与后端 Note 结构一致（Rust 侧 serde camelCase）
+export interface Note {
+  id: number
+  title: string
+  content: string
+  tags: string[]
+  category: string
+  createdAt: number
+  updatedAt: number
+}
+
+/// 临时便签：只存在 Rust 内存，退出即丢
+export interface TempNote {
+  id: number
+  title: string
+  content: string
+  tags: string[]
+  category: string
+  createdAt: number
+  updatedAt: number
+}
+
+/// 与后端 TempFile 结构一致（Rust 侧 serde camelCase）
+export interface TempFile {
+  id: number
+  name: string
+  originalPath: string
+  storedPath: string
+  size: number
+  isDir: boolean
+  createdAt: number
+}
+
+/// 与后端 ClipItem 结构一致（Rust 侧 serde camelCase）
+export interface ClipItem {
+  id: number
+  content: string
+  createdAt: number
+}
+
+/// AI 标签建议：kind 标识临时/永久
+export interface AiTagSuggestion {
+  kind: NoteKind
+  id: number
+  title: string
+  tags: string[]
+}
+
+/// AI 分类建议
+export interface AiCategorySuggestion {
+  kind: NoteKind
+  id: number
+  title: string
+  category: string
+}
+
+/// AI 合并建议：同类型的多条便签合并为一条
+export interface AiMergeSuggestion {
+  kind: NoteKind
+  ids: number[]
+  reason: string
+  mergedContent: string
+}
+
+/// AI 建议升华的临时便签
+export interface AiPromoteSuggestion {
+  id: number
+  title: string
+  reason: string
+}
+
+/// 一次便签整理的全部建议
+export interface AiNoteSuggestion {
+  tags: AiTagSuggestion[]
+  categories: AiCategorySuggestion[]
+  merges: AiMergeSuggestion[]
+  promote: AiPromoteSuggestion[]
+}
+
+/// 应用标签建议的入参
+export interface AiTagApplyItem {
+  kind: NoteKind
+  id: number
+  tags: string[]
+}
+
+/// 应用分类建议的入参
+export interface AiCategoryApplyItem {
+  kind: NoteKind
+  id: number
+  category: string
+}
+
+/// AI 文件分组：仅用于展示，不移动/删除文件
+export interface AiFileGroup {
+  label: string
+  fileIds: number[]
+}
+
+export interface AiFileGrouping {
+  groups: AiFileGroup[]
+}
+
+/// 宏动作类型，与后端 actions_json 的 type 字段一致
+export type MacroActionType =
+  | 'write_note'
+  | 'move_file'
+  | 'set_clipboard'
+  | 'open_url'
+  | 'run_command'
+
+/// 单个宏动作；不同 type 使用不同字段
+export interface MacroAction {
+  type: MacroActionType
+  content?: string
+  sourcePath?: string
+  targetDir?: string
+  text?: string
+  url?: string
+  command?: string
+  args?: string[]
+}
+
+/// 与后端 Macro 结构一致
+export interface Macro {
+  id: number
+  name: string
+  shortcut: string
+  actions: MacroAction[]
+  enabled: boolean
+  createdAt: number
+}
+
+/// 局域网分享中的单个文件链接
+export interface ShareFileLink {
+  id: number
+  name: string
+  url: string
+  used: boolean
+}
+
+/// 当前分享会话；active 为 false 时不返回
+export interface ShareInfo {
+  active: boolean
+  url: string
+  /// 0 表示永久有效
+  expiresAt: number
+  /// 是否仅可下载一次
+  oneTime: boolean
+  files: ShareFileLink[]
+}
+
+/// 与后端 Settings 结构一致（Rust 侧 serde camelCase）
+export interface Settings {
+  globalShortcut: string
+  theme: Theme
+  /// 是否随 Windows 登录自动启动
+  autoStart: boolean
+  clipboardLimit: number
+  clipboardAutoPaste: boolean
+  aiEnabled: boolean
+  aiEndpoint: string
+  aiModel: string
+  aiApiKey: string
+  sharePort: number
+  shareTtlMinutes: number
+  shareTunnelEnabled: boolean
+  shareTunnelUrl: string
+  shareOneTime: boolean
+  sharePermanent: boolean
+  /// P2 预留：边缘感应宽度
+  edgeSenseWidth: number
+  /// P2 预留：边缘触发时序
+  edgeTriggerDelayMs: number
+  /// 本地习惯统计开关，默认关闭
+  habitStatsEnabled: boolean
+  /// 使用习惯提示开关，默认开启
+  habitHintEnabled: boolean
+}
+
+/// 近 30 天本地习惯摘要（Rust 侧 serde camelCase）
+export interface HabitSummary {
+  eventCount: number
+  topFeature: string | null
+  topHour: number | null
+  topExportDir: string | null
+}

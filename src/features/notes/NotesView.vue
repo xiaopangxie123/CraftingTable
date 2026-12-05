@@ -1,0 +1,2237 @@
+<script setup lang="ts">
+import {
+  computed,
+  nextTick,
+  onActivated,
+  onDeactivated,
+  onMounted,
+  onUnmounted,
+  ref,
+  watch,
+} from 'vue'
+import { save as saveFileDialog } from '@tauri-apps/plugin-dialog'
+import { sendNotification } from '@tauri-apps/plugin-notification'
+import {
+  aiApplyMerge,
+  aiApplyCategories,
+  aiApplyTags,
+  aiSuggestNotes,
+  exportNoteMarkdown,
+} from '../../lib/api'
+import { extractTaskLines, renderMarkdown, toggleTaskAt } from '../../lib/markdown'
+import type {
+  AiCategorySuggestion,
+  AiNoteSuggestion,
+  AiTagSuggestion,
+  Note,
+  NoteKind,
+  TempNote,
+  ViewMode,
+} from '../../lib/types'
+import { useNotesStore } from '../../stores/notes'
+import { useSettingsStore } from '../../stores/settings'
+
+const store = useNotesStore()
+const settingsStore = useSettingsStore()
+
+const kind = ref<NoteKind | null>(null)
+const selectedId = ref<number | null>(null)
+const content = ref('')
+/// 当前便签分类：手动输入或采用 AI 分类建议
+const category = ref('')
+const mode = ref<ViewMode>('edit')
+const errorMessage = ref('')
+const confirmDelete = ref(false)
+const exporting = ref(false)
+const promoting = ref(false)
+const batchDeleting = ref(false)
+/// 多选升华：勾选的临时便签 id
+const checkedTempIds = ref<number[]>([])
+/// 多选删除：勾选的永久便签 id
+const checkedPermanentIds = ref<number[]>([])
+const confirmBatchDelete = ref(false)
+
+/* ---------- AI 整理 ---------- */
+const aiOpen = ref(false)
+const aiLoading = ref(false)
+const aiApplying = ref(false)
+const aiError = ref('')
+const suggestion = ref<AiNoteSuggestion | null>(null)
+/// 勾选的标签建议，键为 `${kind}:${id}`
+const checkedTagKeys = ref<string[]>([])
+const checkedCategoryKeys = ref<string[]>([])
+const checkedMergeIndexes = ref<number[]>([])
+const checkedPromoteIds = ref<number[]>([])
+const aiEnabled = computed(() => settingsStore.settings.aiEnabled)
+const aiSelectedCount = computed(
+  () =>
+    checkedTagKeys.value.length +
+    checkedCategoryKeys.value.length +
+    checkedMergeIndexes.value.length +
+    checkedPromoteIds.value.length,
+)
+
+const textareaEl = ref<HTMLTextAreaElement | null>(null)
+const previewEl = ref<HTMLDivElement | null>(null)
+
+const tempNotes = computed(() => store.temp)
+const permanentNotes = computed(() => store.permanent)
+
+interface NoteGroup<T> {
+  key: string
+  label: string
+  notes: T[]
+}
+
+/// 按分类分组，保持原有排序；未分类固定放在最后
+function groupByCategory<T extends { category: string }>(
+  notes: T[],
+): NoteGroup<T>[] {
+  const groups = new Map<string, NoteGroup<T>>()
+  for (const note of notes) {
+    const category = note.category.trim()
+    const key = category || '__none__'
+    let group = groups.get(key)
+    if (!group) {
+      group = { key, label: category || '未分类', notes: [] }
+      groups.set(key, group)
+    }
+    group.notes.push(note)
+  }
+  const result = [...groups.values()]
+  const emptyIndex = result.findIndex((group) => group.key === '__none__')
+  if (emptyIndex >= 0) {
+    const [empty] = result.splice(emptyIndex, 1)
+    result.push(empty)
+  }
+  return result
+}
+
+const tempGroups = computed(() => groupByCategory(store.temp))
+const permanentGroups = computed(() => groupByCategory(store.permanent))
+
+const selectedNote = computed<Note | TempNote | null>(() => {
+  if (kind.value === 'temp') {
+    return store.temp.find((note) => note.id === selectedId.value) ?? null
+  }
+  if (kind.value === 'permanent') {
+    return store.permanent.find((note) => note.id === selectedId.value) ?? null
+  }
+  return null
+})
+const headerTitle = computed(() => selectedNote.value?.title || '未命名便签')
+const kindLabel = computed(() =>
+  kind.value === 'temp' ? '临时' : kind.value === 'permanent' ? '永久' : '',
+)
+const previewHtml = computed(() => renderMarkdown(content.value))
+const hasSelection = computed(() => selectedNote.value !== null)
+
+const SAVE_DELAY = 500
+
+let saveTimer = -1
+let dirty = false
+let saveVersion = 0
+let detachCheckboxes: (() => void) | null = null
+
+function showError(action: string, error: unknown) {
+  const detail = error instanceof Error ? error.message : String(error)
+  errorMessage.value = `${action}：${detail}`
+  console.warn(`[notes] ${action}`, error)
+}
+
+function formatUpdatedAt(timestamp: number): string {
+  const date = new Date(timestamp)
+  const now = new Date()
+  const startOfToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+  ).getTime()
+  const startOfDate = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+  ).getTime()
+  const dayDiff = Math.round((startOfToday - startOfDate) / 86400000)
+
+  if (dayDiff <= 0) {
+    const hours = String(date.getHours()).padStart(2, '0')
+    const minutes = String(date.getMinutes()).padStart(2, '0')
+    return `${hours}:${minutes}`
+  }
+  if (dayDiff === 1) {
+    return '昨天'
+  }
+  if (dayDiff < 7) {
+    return `${dayDiff} 天前`
+  }
+  return `${date.getMonth() + 1}/${date.getDate()}`
+}
+
+async function focusEditor() {
+  await nextTick()
+  textareaEl.value?.focus()
+}
+
+function noteExists(noteKind: NoteKind, id: number): boolean {
+  return noteKind === 'temp'
+    ? store.temp.some((note) => note.id === id)
+    : store.permanent.some((note) => note.id === id)
+}
+
+function scheduleSave() {
+  dirty = true
+  if (saveTimer !== -1) {
+    window.clearTimeout(saveTimer)
+  }
+  saveTimer = window.setTimeout(() => {
+    void flushSave()
+  }, SAVE_DELAY)
+}
+
+/// 立即保存挂起的修改；临时便签同步到 Rust 内存，永久便签写库
+async function flushSave() {
+  if (saveTimer !== -1) {
+    window.clearTimeout(saveTimer)
+    saveTimer = -1
+  }
+
+  const id = selectedId.value
+  const currentKind = kind.value
+  if (!dirty || id === null || currentKind === null) {
+    return
+  }
+
+  dirty = false
+  const version = ++saveVersion
+  const payload = content.value
+  const payloadCategory = category.value
+
+  try {
+    if (currentKind === 'temp') {
+      await store.updateTemp(id, payload, undefined, payloadCategory)
+    } else {
+      await store.savePermanent(id, payload, payloadCategory)
+    }
+    if (version !== saveVersion) {
+      return
+    }
+    errorMessage.value = ''
+  } catch (error) {
+    if (version !== saveVersion) {
+      return
+    }
+    // 便签已被删除时，忽略迟到的保存失败
+    if (!noteExists(currentKind, id)) {
+      return
+    }
+    dirty = true
+    showError('保存便签失败', error)
+  }
+}
+
+function loadEditor(note: Note | TempNote, noteKind: NoteKind) {
+  selectedId.value = note.id
+  kind.value = noteKind
+  content.value = note.content
+  category.value = note.category ?? ''
+  mode.value = 'edit'
+  confirmDelete.value = false
+  errorMessage.value = ''
+  void focusEditor()
+}
+
+function clearSelection() {
+  selectedId.value = null
+  kind.value = null
+  content.value = ''
+  category.value = ''
+  mode.value = 'edit'
+  confirmDelete.value = false
+  detachPreviewListeners()
+}
+
+/// 当前选中项失效时回退到第一条临时便签，其次第一条永久便签
+function ensureSelection() {
+  if (selectedNote.value) {
+    return
+  }
+  const [temp] = store.temp
+  if (temp) {
+    loadEditor(temp, 'temp')
+    return
+  }
+  const [permanent] = store.permanent
+  if (permanent) {
+    loadEditor(permanent, 'permanent')
+    return
+  }
+  clearSelection()
+}
+
+async function loadNotes() {
+  try {
+    await store.loadAll()
+    ensureSelection()
+  } catch (error) {
+    showError('加载便签失败', error)
+  }
+}
+
+async function selectNote(noteKind: NoteKind, id: number) {
+  if (kind.value === noteKind && selectedId.value === id) {
+    return
+  }
+  await flushSave()
+  const note =
+    noteKind === 'temp'
+      ? store.temp.find((item) => item.id === id)
+      : store.permanent.find((item) => item.id === id)
+  if (note) {
+    loadEditor(note, noteKind)
+  }
+}
+
+/// 新建便签默认进入临时列表，只写 Rust 内存
+async function createTempAction() {
+  await flushSave()
+  try {
+    const note = await store.createTemp()
+    loadEditor(note, 'temp')
+  } catch (error) {
+    showError('新建临时便签失败', error)
+  }
+}
+
+function onInput(event: Event) {
+  content.value = (event.target as HTMLTextAreaElement).value
+  scheduleSave()
+}
+
+function detachPreviewListeners() {
+  detachCheckboxes?.()
+  detachCheckboxes = null
+}
+
+function handleCheckboxToggle(index: number) {
+  const line = extractTaskLines(content.value)[index]
+  if (line === undefined) {
+    return
+  }
+  content.value = toggleTaskAt(content.value, line)
+  scheduleSave()
+}
+
+function bindCheckboxes() {
+  detachPreviewListeners()
+  const root = previewEl.value
+  if (!root) {
+    return
+  }
+
+  const boxes = Array.from(
+    root.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+  )
+  const handlers: Array<{ element: HTMLInputElement; handler: () => void }> = []
+
+  boxes.forEach((box, index) => {
+    box.disabled = false
+    box.removeAttribute('disabled')
+    const handler = () => handleCheckboxToggle(index)
+    box.addEventListener('change', handler)
+    handlers.push({ element: box, handler })
+  })
+
+  detachCheckboxes = () => {
+    for (const item of handlers) {
+      item.element.removeEventListener('change', item.handler)
+    }
+  }
+}
+
+async function refreshPreview() {
+  await nextTick()
+  bindCheckboxes()
+}
+
+async function setMode(next: ViewMode) {
+  if (next === mode.value) {
+    return
+  }
+
+  if (next === 'preview') {
+    await flushSave()
+    mode.value = 'preview'
+    await refreshPreview()
+  } else {
+    mode.value = 'edit'
+    detachPreviewListeners()
+    await focusEditor()
+  }
+}
+
+function toggleTempCheck(id: number) {
+  checkedTempIds.value = checkedTempIds.value.includes(id)
+    ? checkedTempIds.value.filter((item) => item !== id)
+    : [...checkedTempIds.value, id]
+}
+
+function togglePermanentCheck(id: number) {
+  checkedPermanentIds.value = checkedPermanentIds.value.includes(id)
+    ? checkedPermanentIds.value.filter((item) => item !== id)
+    : [...checkedPermanentIds.value, id]
+}
+
+/// 批量删除永久便签：确认后事务删除，必要时切换当前选中项
+async function deleteCheckedPermanents() {
+  const ids = [...checkedPermanentIds.value]
+  if (ids.length === 0 || batchDeleting.value) {
+    return
+  }
+
+  batchDeleting.value = true
+  confirmBatchDelete.value = false
+
+  const selectedWillBeDeleted =
+    kind.value === 'permanent' &&
+    selectedId.value !== null &&
+    ids.includes(selectedId.value)
+
+  // 当前编辑项即将被删：取消挂起的保存，避免迟到响应写回
+  if (selectedWillBeDeleted) {
+    if (saveTimer !== -1) {
+      window.clearTimeout(saveTimer)
+      saveTimer = -1
+    }
+    dirty = false
+    saveVersion += 1
+  }
+
+  const index = store.permanent.findIndex(
+    (note) => note.id === selectedId.value,
+  )
+
+  try {
+    await store.removePermanents(ids)
+  } catch (error) {
+    if (selectedWillBeDeleted) {
+      dirty = true
+    }
+    showError('批量删除便签失败', error)
+    return
+  } finally {
+    batchDeleting.value = false
+  }
+
+  checkedPermanentIds.value = checkedPermanentIds.value.filter(
+    (id) => !ids.includes(id),
+  )
+
+  if (!selectedWillBeDeleted) {
+    errorMessage.value = ''
+    return
+  }
+
+  const next =
+    store.permanent[Math.min(Math.max(index, 0), store.permanent.length - 1)]
+  if (next) {
+    loadEditor(next, 'permanent')
+  } else {
+    const [temp] = store.temp
+    if (temp) {
+      loadEditor(temp, 'temp')
+    } else {
+      clearSelection()
+    }
+  }
+  errorMessage.value = ''
+}
+
+/// 升华失败时发送系统通知，配合 Rust 侧日志与事务回滚
+async function notifyPromoteFailure(message: string) {
+  try {
+    await sendNotification({ title: '升华便签失败', body: message })
+  } catch (error) {
+    console.warn('[notes] 发送升华失败通知失败', error)
+  }
+}
+
+/// 升华一批临时便签：先落盘编辑器内容，再事务写入 SQLite
+async function promoteTempIds(ids: number[]) {
+  const unique = [...new Set(ids)]
+  if (unique.length === 0 || promoting.value) {
+    return
+  }
+
+  promoting.value = true
+  await flushSave()
+
+  try {
+    const created = await store.promote(unique)
+    checkedTempIds.value = checkedTempIds.value.filter(
+      (id) => !unique.includes(id),
+    )
+
+    const selectedWasPromoted =
+      kind.value === 'temp' &&
+      selectedId.value !== null &&
+      unique.includes(selectedId.value)
+    if (selectedWasPromoted) {
+      const promotedId = created[0]
+      const promoted =
+        promotedId === undefined
+          ? undefined
+          : store.permanent.find((note) => note.id === promotedId)
+      if (promoted) {
+        loadEditor(promoted, 'permanent')
+      } else {
+        ensureSelection()
+      }
+    }
+    errorMessage.value = ''
+  } catch (error) {
+    showError('升华便签失败', error)
+    const detail = error instanceof Error ? error.message : String(error)
+    void notifyPromoteFailure(detail)
+  } finally {
+    promoting.value = false
+  }
+}
+
+function promoteOne(id: number) {
+  void promoteTempIds([id])
+}
+
+function promoteChecked() {
+  void promoteTempIds(checkedTempIds.value)
+}
+
+/// 另存为：写入用户选定路径的 .md，不改变临时/永久状态
+async function exportSelected() {
+  if (!hasSelection.value || exporting.value) {
+    return
+  }
+
+  await flushSave()
+
+  const safeTitle = (selectedNote.value?.title || '未命名便签')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .slice(0, 40)
+  exporting.value = true
+  try {
+    const path = await saveFileDialog({
+      defaultPath: `${safeTitle}.md`,
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    })
+    if (!path) {
+      return
+    }
+    await exportNoteMarkdown(path, content.value)
+    errorMessage.value = ''
+  } catch (error) {
+    showError('另存为失败', error)
+  } finally {
+    exporting.value = false
+  }
+}
+
+/* ---------- AI 整理 ---------- */
+
+function tagKeyOf(item: AiTagSuggestion): string {
+  return `${item.kind}:${item.id}`
+}
+
+function toggleTagKey(key: string) {
+  checkedTagKeys.value = checkedTagKeys.value.includes(key)
+    ? checkedTagKeys.value.filter((item) => item !== key)
+    : [...checkedTagKeys.value, key]
+}
+
+function categoryKeyOf(item: AiCategorySuggestion): string {
+  return `${item.kind}:${item.id}`
+}
+
+function toggleCategoryKey(key: string) {
+  checkedCategoryKeys.value = checkedCategoryKeys.value.includes(key)
+    ? checkedCategoryKeys.value.filter((item) => item !== key)
+    : [...checkedCategoryKeys.value, key]
+}
+
+function toggleMergeIndex(index: number) {
+  checkedMergeIndexes.value = checkedMergeIndexes.value.includes(index)
+    ? checkedMergeIndexes.value.filter((item) => item !== index)
+    : [...checkedMergeIndexes.value, index]
+}
+
+function togglePromoteId(id: number) {
+  checkedPromoteIds.value = checkedPromoteIds.value.includes(id)
+    ? checkedPromoteIds.value.filter((item) => item !== id)
+    : [...checkedPromoteIds.value, id]
+}
+
+function previewText(text: string): string {
+  const chars = Array.from(text)
+  return chars.length > 120 ? `${chars.slice(0, 120).join('')}…` : text
+}
+
+/// 请求 AI 建议：只在用户点击后联网，结果仅预览，确认前不改数据
+async function openAiSuggest() {
+  if (!aiEnabled.value || aiLoading.value) {
+    return
+  }
+
+  await flushSave()
+  aiOpen.value = true
+  aiLoading.value = true
+  aiError.value = ''
+  suggestion.value = null
+  checkedTagKeys.value = []
+  checkedCategoryKeys.value = []
+  checkedMergeIndexes.value = []
+  checkedPromoteIds.value = []
+
+  try {
+    const result = await aiSuggestNotes()
+    suggestion.value = result
+    checkedTagKeys.value = result.tags.map(tagKeyOf)
+    checkedCategoryKeys.value = result.categories.map(categoryKeyOf)
+    checkedMergeIndexes.value = result.merges.map((_, index) => index)
+    checkedPromoteIds.value = result.promote.map((item) => item.id)
+  } catch (error) {
+    aiError.value =
+      error instanceof Error ? error.message : String(error)
+    console.warn('[notes] 获取 AI 建议失败', error)
+  } finally {
+    aiLoading.value = false
+  }
+}
+
+function closeAi() {
+  if (aiApplying.value) {
+    return
+  }
+  aiOpen.value = false
+  suggestion.value = null
+  aiError.value = ''
+}
+
+/// 应用勾选的建议：先标签，再合并，最后升华仍存在的临时便签
+async function applyAiSuggestions() {
+  const data = suggestion.value
+  if (!data || aiApplying.value) {
+    return
+  }
+
+  aiApplying.value = true
+  aiError.value = ''
+  await flushSave()
+
+  try {
+    const categoryItems = data.categories
+      .filter((item) => checkedCategoryKeys.value.includes(categoryKeyOf(item)))
+      .map((item) => ({
+        kind: item.kind,
+        id: item.id,
+        category: item.category,
+      }))
+    if (categoryItems.length > 0) {
+      await aiApplyCategories(categoryItems)
+    }
+
+    const tagItems = data.tags
+      .filter((item) => checkedTagKeys.value.includes(tagKeyOf(item)))
+      .map((item) => ({ kind: item.kind, id: item.id, tags: item.tags }))
+    if (tagItems.length > 0) {
+      await aiApplyTags(tagItems)
+    }
+
+    const merges = data.merges.filter((_, index) =>
+      checkedMergeIndexes.value.includes(index),
+    )
+    for (const merge of merges) {
+      await aiApplyMerge(merge.kind, merge.ids, merge.mergedContent)
+    }
+
+    const existingTemp = new Set(store.temp.map((note) => note.id))
+    const promoteIds = data.promote
+      .filter((item) => checkedPromoteIds.value.includes(item.id))
+      .map((item) => item.id)
+      .filter((id) => existingTemp.has(id))
+    if (promoteIds.length > 0) {
+      await store.promote(promoteIds)
+    }
+
+    await store.loadAll()
+    ensureSelection()
+    // AI 可能更新了当前便签的分类，同步到编辑器
+    if (selectedNote.value) {
+      category.value = selectedNote.value.category ?? ''
+    }
+    aiOpen.value = false
+    suggestion.value = null
+  } catch (error) {
+    aiError.value = error instanceof Error ? error.message : String(error)
+    console.warn('[notes] 应用 AI 建议失败', error)
+  } finally {
+    aiApplying.value = false
+  }
+}
+
+function requestDelete() {
+  if (hasSelection.value) {
+    confirmDelete.value = true
+  }
+}
+
+function cancelDelete() {
+  confirmDelete.value = false
+}
+
+async function confirmDeleteAction() {
+  const id = selectedId.value
+  const currentKind = kind.value
+  if (id === null || currentKind === null) {
+    return
+  }
+  confirmDelete.value = false
+
+  // 取消挂起的保存，并让迟到的保存响应失效
+  if (saveTimer !== -1) {
+    window.clearTimeout(saveTimer)
+    saveTimer = -1
+  }
+  dirty = false
+  saveVersion += 1
+
+  const list = currentKind === 'temp' ? store.temp : store.permanent
+  const index = list.findIndex((note) => note.id === id)
+
+  try {
+    if (currentKind === 'temp') {
+      await store.removeTemp(id)
+    } else {
+      await store.removePermanent(id)
+    }
+  } catch (error) {
+    // 删除失败时保留待保存内容，避免编辑内容丢失
+    dirty = true
+    showError('删除便签失败', error)
+    return
+  }
+
+  checkedTempIds.value = checkedTempIds.value.filter((item) => item !== id)
+  checkedPermanentIds.value = checkedPermanentIds.value.filter(
+    (item) => item !== id,
+  )
+  if (checkedPermanentIds.value.length === 0) {
+    confirmBatchDelete.value = false
+  }
+
+  const remaining = currentKind === 'temp' ? store.temp : store.permanent
+  const next = remaining[Math.min(Math.max(index, 0), remaining.length - 1)]
+  if (next) {
+    loadEditor(next, currentKind)
+    return
+  }
+
+  // 同类已清空，尝试切到另一类
+  const [temp] = store.temp
+  const [permanent] = store.permanent
+  if (temp) {
+    loadEditor(temp, 'temp')
+  } else if (permanent) {
+    loadEditor(permanent, 'permanent')
+  } else {
+    clearSelection()
+  }
+  errorMessage.value = ''
+}
+
+// 底部「升华」入口需要知道当前可提升的临时便签：勾选优先，否则当前选中
+watch(
+  [kind, selectedId, checkedTempIds],
+  () => {
+    const ids =
+      checkedTempIds.value.length > 0
+        ? checkedTempIds.value
+        : kind.value === 'temp' && selectedId.value !== null
+          ? [selectedId.value]
+          : []
+    store.setPromotableIds(ids)
+  },
+  { immediate: true, deep: true },
+)
+
+// 底部按钮点击后，由本组件先 flush 编辑器再执行升华
+watch(
+  () => store.promoteRequest,
+  () => {
+    void promoteTempIds(store.promotableIds)
+  },
+)
+
+// 列表重载（升华/批量删除后）时清理已不存在的勾选项，并回退失效选择
+watch([tempNotes, permanentNotes], () => {
+  const existing = new Set(store.permanent.map((note) => note.id))
+  const kept = checkedPermanentIds.value.filter((id) => existing.has(id))
+  if (kept.length !== checkedPermanentIds.value.length) {
+    checkedPermanentIds.value = kept
+  }
+  if (kept.length === 0) {
+    confirmBatchDelete.value = false
+  }
+  if (kind.value !== null && !selectedNote.value) {
+    ensureSelection()
+  }
+})
+
+watch(previewHtml, () => {
+  if (mode.value === 'preview') {
+    void refreshPreview()
+  }
+})
+
+onMounted(() => {
+  void loadNotes()
+})
+
+onActivated(() => {
+  if (mode.value === 'edit' && selectedId.value !== null) {
+    void focusEditor()
+  }
+})
+
+onDeactivated(() => {
+  void flushSave()
+})
+
+onUnmounted(() => {
+  void flushSave()
+  detachPreviewListeners()
+  store.setPromotableIds([])
+})
+</script>
+
+<template>
+  <section class="notes-view">
+    <div class="list-panels">
+      <aside class="note-panel temp-panel">
+        <header class="panel-header">
+          <span class="panel-title">
+            临时
+            <span class="panel-count">{{ tempNotes.length }}</span>
+          </span>
+          <div class="panel-actions">
+            <button
+              v-if="checkedTempIds.length > 0"
+              type="button"
+              class="panel-action promote"
+              :disabled="promoting"
+              @click="promoteChecked"
+            >
+              升华 {{ checkedTempIds.length }}
+            </button>
+            <button
+              type="button"
+              class="panel-action"
+              @click="createTempAction"
+            >
+              新建
+            </button>
+          </div>
+        </header>
+        <div class="panel-list">
+          <div
+            v-for="group in tempGroups"
+            :key="group.key"
+            class="note-group"
+          >
+            <div
+              v-if="group.key !== '__none__' || tempGroups.length > 1"
+              class="note-group-header"
+            >
+              <span class="note-group-title">{{ group.label }}</span>
+              <span class="note-group-count">{{ group.notes.length }}</span>
+            </div>
+            <div
+              v-for="note in group.notes"
+              :key="note.id"
+              class="note-row"
+              :class="{ active: kind === 'temp' && note.id === selectedId }"
+            >
+              <input
+                class="note-check"
+                type="checkbox"
+                :checked="checkedTempIds.includes(note.id)"
+                :aria-label="`选择临时便签 ${note.title || '未命名便签'}`"
+                @change="toggleTempCheck(note.id)"
+              />
+              <button
+                type="button"
+                class="note-item"
+                @click="selectNote('temp', note.id)"
+              >
+                <span class="note-item-title">{{ note.title || '未命名便签' }}</span>
+                <span
+                  v-if="note.category || note.tags.length > 0"
+                  class="note-meta"
+                >
+                  <span
+                    v-if="note.category"
+                    class="note-category"
+                  >{{ note.category }}</span>
+                  <span
+                    v-for="tag in note.tags"
+                    :key="tag"
+                    class="note-tag"
+                  >#{{ tag }}</span>
+                </span>
+                <span class="note-item-time">{{ formatUpdatedAt(note.updatedAt) }}</span>
+              </button>
+              <button
+                type="button"
+                class="promote-btn"
+                title="升华这条临时便签"
+                :disabled="promoting"
+                @click.stop="promoteOne(note.id)"
+              >
+                升华
+              </button>
+            </div>
+          </div>
+          <p
+            v-if="tempNotes.length === 0"
+            class="panel-empty"
+          >
+            暂无临时便签
+          </p>
+        </div>
+      </aside>
+
+      <aside class="note-panel permanent-panel">
+        <header class="panel-header">
+          <span class="panel-title">
+            永久
+            <span class="panel-count">{{ permanentNotes.length }}</span>
+          </span>
+          <div class="panel-actions">
+            <button
+              v-if="checkedPermanentIds.length > 0"
+              type="button"
+              class="panel-action danger"
+              :disabled="batchDeleting"
+              @click="confirmBatchDelete = true"
+            >
+              删除 {{ checkedPermanentIds.length }}
+            </button>
+          </div>
+        </header>
+        <div
+          v-if="confirmBatchDelete"
+          class="panel-confirm"
+        >
+          <span>删除所选 {{ checkedPermanentIds.length }} 条？</span>
+          <button
+            type="button"
+            class="confirm-btn"
+            @click="deleteCheckedPermanents"
+          >
+            删除
+          </button>
+          <button
+            type="button"
+            class="cancel-btn"
+            @click="confirmBatchDelete = false"
+          >
+            取消
+          </button>
+        </div>
+        <div class="panel-list">
+          <div
+            v-for="group in permanentGroups"
+            :key="group.key"
+            class="note-group"
+          >
+            <div
+              v-if="group.key !== '__none__' || permanentGroups.length > 1"
+              class="note-group-header"
+            >
+              <span class="note-group-title">{{ group.label }}</span>
+              <span class="note-group-count">{{ group.notes.length }}</span>
+            </div>
+            <div
+              v-for="note in group.notes"
+              :key="note.id"
+              class="note-row"
+              :class="{ active: kind === 'permanent' && note.id === selectedId }"
+            >
+              <input
+                class="note-check"
+                type="checkbox"
+                :checked="checkedPermanentIds.includes(note.id)"
+                :aria-label="`选择永久便签 ${note.title || '未命名便签'}`"
+                @change="togglePermanentCheck(note.id)"
+              />
+              <button
+                type="button"
+                class="note-item"
+                @click="selectNote('permanent', note.id)"
+              >
+                <span class="note-item-title">{{ note.title || '未命名便签' }}</span>
+                <span
+                  v-if="note.category || note.tags.length > 0"
+                  class="note-meta"
+                >
+                  <span
+                    v-if="note.category"
+                    class="note-category"
+                  >{{ note.category }}</span>
+                  <span
+                    v-for="tag in note.tags"
+                    :key="tag"
+                    class="note-tag"
+                  >#{{ tag }}</span>
+                </span>
+                <span class="note-item-time">{{ formatUpdatedAt(note.updatedAt) }}</span>
+              </button>
+            </div>
+          </div>
+          <p
+            v-if="permanentNotes.length === 0"
+            class="panel-empty"
+          >
+            暂无永久便签
+          </p>
+        </div>
+      </aside>
+    </div>
+
+    <div
+      v-if="!hasSelection"
+      class="notes-empty"
+    >
+      <svg
+        width="36"
+        height="36"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9l5-5V5a2 2 0 0 0-2-2z" />
+        <path d="M14 21v-5a2 2 0 0 1 2-2h5" />
+        <path d="M8 8h8M8 12h5" />
+      </svg>
+      <p>选择一条便签，或新建临时便签</p>
+      <button
+        type="button"
+        class="primary-btn"
+        @click="createTempAction"
+      >
+        新建临时便签
+      </button>
+      <div
+        v-if="errorMessage"
+        class="editor-error"
+      >
+        <span class="error-text">{{ errorMessage }}</span>
+        <button
+          type="button"
+          class="error-close"
+          title="关闭"
+          aria-label="关闭错误提示"
+          @click="errorMessage = ''"
+        >
+          ×
+        </button>
+      </div>
+    </div>
+
+    <div
+      v-else
+      class="note-editor"
+    >
+      <header class="editor-header">
+        <div class="editor-title-block">
+          <h2 class="editor-title">
+            {{ headerTitle }}
+          </h2>
+          <span class="editor-time">
+            <span
+              class="kind-badge"
+              :class="kind"
+            >
+              {{ kindLabel }}
+            </span>
+            {{ selectedNote ? formatUpdatedAt(selectedNote.updatedAt) : '' }}
+          </span>
+          <input
+            v-model="category"
+            class="category-input"
+            type="text"
+            maxlength="32"
+            placeholder="分类（可手动填写或使用 AI 整理）"
+            aria-label="便签分类"
+            @input="scheduleSave"
+          >
+        </div>
+        <div class="editor-actions">
+          <button
+            type="button"
+            class="tool-btn"
+            :disabled="!aiEnabled || aiLoading"
+            :title="
+              aiEnabled
+                ? '让 AI 给出标签、合并与升华建议（确认后才应用）'
+                : '请先在设置中启用 AI'
+            "
+            @click="openAiSuggest"
+          >
+            {{ aiLoading ? '整理中…' : 'AI 整理' }}
+          </button>
+          <button
+            type="button"
+            class="tool-btn"
+            :disabled="exporting"
+            title="另存为 .md（不改变临时/永久状态）"
+            @click="exportSelected"
+          >
+            另存为
+          </button>
+          <div
+            class="segmented mode-switch"
+            role="group"
+            aria-label="编辑模式"
+          >
+            <button
+              type="button"
+              class="segmented-btn"
+              :class="{ active: mode === 'edit' }"
+              @click="setMode('edit')"
+            >
+              编辑
+            </button>
+            <button
+              type="button"
+              class="segmented-btn"
+              :class="{ active: mode === 'preview' }"
+              @click="setMode('preview')"
+            >
+              预览
+            </button>
+          </div>
+          <button
+            type="button"
+            class="icon-btn delete-btn"
+            title="删除便签"
+            aria-label="删除便签"
+            @click="requestDelete"
+          >
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3 6h18" />
+              <path d="M8 6V4h8v2" />
+              <path d="M6 6l1 14h10l1-14" />
+              <path d="M10 10v6M14 10v6" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div
+        v-if="confirmDelete"
+        class="delete-confirm"
+      >
+        <span>删除这条{{ kindLabel }}便签？</span>
+        <button
+          type="button"
+          class="confirm-btn"
+          @click="confirmDeleteAction"
+        >
+          删除
+        </button>
+        <button
+          type="button"
+          class="cancel-btn"
+          @click="cancelDelete"
+        >
+          取消
+        </button>
+      </div>
+
+      <div
+        v-if="errorMessage"
+        class="editor-error"
+      >
+        <span class="error-text">{{ errorMessage }}</span>
+        <button
+          type="button"
+          class="error-close"
+          title="关闭"
+          aria-label="关闭错误提示"
+          @click="errorMessage = ''"
+        >
+          ×
+        </button>
+      </div>
+
+      <textarea
+        v-if="mode === 'edit'"
+        ref="textareaEl"
+        class="note-textarea"
+        :value="content"
+        placeholder="记点什么..."
+        spellcheck="false"
+        @input="onInput"
+      />
+      <div
+        v-else
+        ref="previewEl"
+        class="markdown-body"
+        v-html="previewHtml"
+      />
+    </div>
+
+    <div
+      v-if="aiOpen"
+      class="ai-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="AI 整理建议"
+    >
+      <div class="ai-card">
+        <header class="ai-header">
+          <h3 class="ai-title">
+            AI 整理建议
+          </h3>
+          <button
+            type="button"
+            class="ai-close"
+            :disabled="aiApplying"
+            @click="closeAi"
+          >
+            关闭
+          </button>
+        </header>
+
+        <p
+          v-if="aiLoading"
+          class="ai-status"
+        >
+          正在请求 AI，请稍候…
+        </p>
+        <p
+          v-else-if="aiError"
+          class="ai-error"
+        >
+          {{ aiError }}
+        </p>
+        <template v-else-if="suggestion">
+          <p
+            v-if="
+              suggestion.tags.length === 0 &&
+              suggestion.categories.length === 0 &&
+              suggestion.merges.length === 0 &&
+              suggestion.promote.length === 0
+            "
+            class="ai-status"
+          >
+            没有发现可以整理的建议。
+          </p>
+
+          <div class="ai-body">
+            <section
+              v-if="suggestion.categories.length > 0"
+              class="ai-section"
+            >
+              <h4 class="ai-section-title">
+                分类建议
+              </h4>
+              <label
+                v-for="item in suggestion.categories"
+                :key="categoryKeyOf(item)"
+                class="ai-item"
+              >
+                <input
+                  type="checkbox"
+                  :checked="checkedCategoryKeys.includes(categoryKeyOf(item))"
+                  :disabled="aiApplying"
+                  @change="toggleCategoryKey(categoryKeyOf(item))"
+                >
+                <span class="ai-item-body">
+                  <span class="ai-item-title">{{ item.title }}</span>
+                  <span class="ai-category">{{ item.category }}</span>
+                </span>
+              </label>
+            </section>
+
+            <section
+              v-if="suggestion.tags.length > 0"
+              class="ai-section"
+            >
+              <h4 class="ai-section-title">
+                标签建议
+              </h4>
+              <label
+                v-for="item in suggestion.tags"
+                :key="tagKeyOf(item)"
+                class="ai-item"
+              >
+                <input
+                  type="checkbox"
+                  :checked="checkedTagKeys.includes(tagKeyOf(item))"
+                  :disabled="aiApplying"
+                  @change="toggleTagKey(tagKeyOf(item))"
+                >
+                <span class="ai-item-body">
+                  <span class="ai-item-title">{{ item.title }}</span>
+                  <span class="ai-tags">
+                    <span
+                      v-for="tag in item.tags"
+                      :key="tag"
+                      class="ai-tag"
+                    >{{ tag }}</span>
+                  </span>
+                </span>
+              </label>
+            </section>
+
+            <section
+              v-if="suggestion.merges.length > 0"
+              class="ai-section"
+            >
+              <h4 class="ai-section-title">
+                合并建议
+              </h4>
+              <label
+                v-for="(item, index) in suggestion.merges"
+                :key="`${item.kind}-${index}`"
+                class="ai-item"
+              >
+                <input
+                  type="checkbox"
+                  :checked="checkedMergeIndexes.includes(index)"
+                  :disabled="aiApplying"
+                  @change="toggleMergeIndex(index)"
+                >
+                <span class="ai-item-body">
+                  <span class="ai-item-title">
+                    {{ item.ids.length }} 条{{ item.kind === 'temp' ? '临时' : '永久' }}便签 · {{ item.reason }}
+                  </span>
+                  <span class="ai-item-sub">{{ previewText(item.mergedContent) }}</span>
+                </span>
+              </label>
+              <p class="ai-hint">
+                合并会新建一条便签并删除原便签，请先确认预览内容。
+              </p>
+            </section>
+
+            <section
+              v-if="suggestion.promote.length > 0"
+              class="ai-section"
+            >
+              <h4 class="ai-section-title">
+                建议升华的临时便签
+              </h4>
+              <label
+                v-for="item in suggestion.promote"
+                :key="item.id"
+                class="ai-item"
+              >
+                <input
+                  type="checkbox"
+                  :checked="checkedPromoteIds.includes(item.id)"
+                  :disabled="aiApplying"
+                  @change="togglePromoteId(item.id)"
+                >
+                <span class="ai-item-body">
+                  <span class="ai-item-title">{{ item.title }}</span>
+                  <span class="ai-item-sub">{{ item.reason }}</span>
+                </span>
+              </label>
+            </section>
+          </div>
+        </template>
+
+        <footer class="ai-footer">
+          <button
+            type="button"
+            class="cancel-btn"
+            :disabled="aiApplying"
+            @click="closeAi"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="primary-btn"
+            :disabled="aiApplying || aiLoading || aiSelectedCount === 0"
+            @click="applyAiSuggestions"
+          >
+            {{ aiApplying ? '应用中…' : `应用所选 (${aiSelectedCount})` }}
+          </button>
+        </footer>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.notes-view {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 上方：左临时 / 右永久 两个并排列表面板 */
+.list-panels {
+  display: flex;
+  flex: 0 0 38%;
+  min-height: 150px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.note-panel {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.note-panel + .note-panel {
+  border-left: 1px solid var(--divider);
+}
+
+.panel-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px 0 10px;
+}
+
+.panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.panel-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.panel-action {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.panel-action:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.panel-action.promote {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.panel-action.promote:hover {
+  background: var(--surface-active);
+}
+
+.panel-action.danger {
+  border-color: transparent;
+  background: rgba(185, 85, 85, 0.16);
+  color: #c05b5b;
+}
+
+.panel-action.danger:hover:not(:disabled) {
+  background: rgba(185, 85, 85, 0.26);
+}
+
+.panel-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.panel-confirm {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--divider);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+}
+
+.panel-confirm span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.panel-confirm .confirm-btn,
+.panel-confirm .cancel-btn {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 10px;
+}
+
+.panel-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: 0 6px 6px;
+  overflow-y: auto;
+}
+
+.note-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.note-group + .note-group {
+  margin-top: 7px;
+}
+
+.note-group-header {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px 1px;
+  color: var(--text-muted);
+  font-size: 10px;
+  letter-spacing: 0.03em;
+}
+
+.note-group-title {
+  overflow: hidden;
+  max-width: 130px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.note-group-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  font-size: 9px;
+  line-height: 14px;
+}
+
+.note-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border-radius: 8px;
+  transition: background-color 0.15s ease;
+}
+
+.note-row:hover {
+  background: var(--surface-hover);
+}
+
+.note-row.active {
+  background: var(--surface-active);
+}
+
+.note-check {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.note-item {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 5px 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.note-item-title {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.note-row.active .note-item-title {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.note-item-time {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.note-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 1px;
+}
+
+.note-category {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9.5px;
+  line-height: 16px;
+}
+
+.note-tag {
+  color: var(--text-muted);
+  font-size: 9.5px;
+  line-height: 16px;
+}
+
+.category-input {
+  width: 100%;
+  margin-top: 5px;
+  padding: 3px 0;
+  border: none;
+  border-bottom: 1px dashed var(--divider);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  outline: none;
+}
+
+.category-input:focus {
+  border-bottom-color: var(--accent);
+}
+
+.category-input::placeholder {
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.promote-btn {
+  flex: 0 0 auto;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10px;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 0.15s ease,
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.note-row:hover .promote-btn,
+.note-row.active .promote-btn {
+  opacity: 1;
+}
+
+.promote-btn:hover {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.panel-empty {
+  margin: 6px 4px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+/* 下方：共享编辑器 */
+.note-editor {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.editor-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px 7px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.editor-title-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.editor-title {
+  margin: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.editor-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.kind-badge {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 9.5px;
+  line-height: 15px;
+}
+
+.kind-badge.temp {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.editor-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.tool-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--divider);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.tool-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.tool-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.mode-switch {
+  padding: 2px;
+}
+
+.mode-switch .segmented-btn {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+
+.delete-btn:hover {
+  color: #c05b5b;
+}
+
+.delete-confirm {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--divider);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.delete-confirm span {
+  flex: 1;
+}
+
+.confirm-btn,
+.cancel-btn {
+  height: 22px;
+  padding: 0 10px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.confirm-btn {
+  border-color: transparent;
+  background: #b95555;
+  color: #fff;
+}
+
+.confirm-btn:hover {
+  background: #a64848;
+}
+
+.cancel-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.editor-error {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 5px 8px 5px 12px;
+  color: #c46a6a;
+  font-size: 11.5px;
+}
+
+.error-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.error-close {
+  display: flex;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.error-close:hover {
+  background: rgba(196, 106, 106, 0.16);
+}
+
+.note-textarea {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  padding: 12px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.7;
+  resize: none;
+  user-select: text;
+}
+
+.note-textarea:focus,
+.note-textarea:focus-visible {
+  outline: none;
+}
+
+.note-textarea::placeholder {
+  color: var(--text-muted);
+}
+
+/* 预览区 */
+.markdown-body {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 14px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: break-word;
+  user-select: text;
+}
+
+.markdown-body :deep(h1),
+.markdown-body :deep(h2),
+.markdown-body :deep(h3),
+.markdown-body :deep(h4) {
+  margin: 0 0 8px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.markdown-body :deep(h1) {
+  font-size: 16px;
+}
+
+.markdown-body :deep(h2) {
+  font-size: 15px;
+}
+
+.markdown-body :deep(p) {
+  margin: 0 0 8px;
+}
+
+.markdown-body :deep(ul),
+.markdown-body :deep(ol) {
+  margin: 0 0 8px;
+  padding-left: 20px;
+}
+
+.markdown-body :deep(li) {
+  margin: 2px 0;
+}
+
+.markdown-body :deep(li > input[type='checkbox']) {
+  margin: 0 6px 0 0;
+  vertical-align: middle;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.markdown-body :deep(code) {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface);
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+}
+
+.markdown-body :deep(pre) {
+  margin: 0 0 8px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  overflow-x: auto;
+}
+
+.markdown-body :deep(pre code) {
+  padding: 0;
+  background: transparent;
+}
+
+.markdown-body :deep(blockquote) {
+  margin: 0 0 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--divider);
+  color: var(--text-secondary);
+}
+
+.markdown-body :deep(a) {
+  color: var(--accent);
+}
+
+.markdown-body :deep(img) {
+  max-width: 100%;
+  border-radius: 6px;
+}
+
+.markdown-body :deep(table) {
+  margin: 0 0 8px;
+  border-collapse: collapse;
+}
+
+.markdown-body :deep(th),
+.markdown-body :deep(td) {
+  padding: 4px 8px;
+  border: 1px solid var(--divider);
+}
+
+.markdown-body :deep(hr) {
+  margin: 12px 0;
+  border: none;
+  border-top: 1px solid var(--divider);
+}
+
+/* 空状态 */
+.notes-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  padding: 20px;
+  color: var(--text-muted);
+}
+
+.notes-empty svg {
+  opacity: 0.7;
+}
+
+.notes-empty p {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.primary-btn {
+  height: 28px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.primary-btn:hover {
+  background: var(--accent-strong);
+}
+
+/* AI 整理预览 */
+.ai-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  background: rgba(12, 12, 20, 0.28);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+
+.ai-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 370px;
+  max-height: 100%;
+  padding: 12px;
+  border: 1px solid var(--divider);
+  border-radius: 12px;
+  background: var(--panel-bg);
+  box-shadow: var(--shadow);
+}
+
+.ai-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ai-title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ai-close {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ai-close:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.ai-close:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.ai-status,
+.ai-error {
+  margin: 6px 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.ai-status {
+  color: var(--text-muted);
+}
+
+.ai-error {
+  color: #c46a6a;
+}
+
+.ai-body {
+  flex: 1;
+  min-height: 0;
+  padding-right: 2px;
+  overflow-y: auto;
+}
+
+.ai-section + .ai-section {
+  margin-top: 10px;
+}
+
+.ai-section-title {
+  margin: 0 0 5px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ai-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 2px;
+  cursor: pointer;
+}
+
+.ai-item input {
+  flex: 0 0 auto;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.ai-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ai-item-title {
+  color: var(--text-primary);
+  font-size: 11.5px;
+}
+
+.ai-item-sub {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ai-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.ai-tag {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9.5px;
+  line-height: 16px;
+}
+
+.ai-category {
+  align-self: flex-start;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.ai-hint {
+  margin: 2px 0 0;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.ai-footer {
+  display: flex;
+  flex: 0 0 auto;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ai-footer .primary-btn:disabled,
+.ai-footer .cancel-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+</style>

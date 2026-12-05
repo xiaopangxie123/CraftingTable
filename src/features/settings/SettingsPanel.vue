@@ -1,0 +1,2015 @@
+<script setup lang="ts">
+import { computed, onUnmounted, ref, watch } from 'vue'
+import {
+  aiTestConnection,
+  clearHabitStats,
+  createMacro,
+  deleteMacro,
+  getHabitSummary,
+  listMacros,
+  runMacro,
+  saveSetting,
+  setAutoStart,
+  setMacroEnabled,
+  updateMacro,
+  updateShortcut,
+} from '../../lib/api'
+import type {
+  HabitSummary,
+  Macro,
+  MacroAction,
+  MacroActionType,
+  Theme,
+} from '../../lib/types'
+import { useSettingsStore } from '../../stores/settings'
+import { useUiStore } from '../../stores/ui'
+
+const uiStore = useUiStore()
+const settingsStore = useSettingsStore()
+
+const themeError = ref('')
+
+async function selectTheme(theme: Theme) {
+  const saved = await settingsStore.setTheme(theme)
+  themeError.value = saved ? '' : '保存主题设置失败，请稍后重试'
+}
+
+/* ---------- 开机自启 ---------- */
+
+const savingAutoStart = ref(false)
+const autoStartError = ref('')
+
+async function onAutoStartChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.autoStart
+  if (next === current) {
+    return
+  }
+
+  savingAutoStart.value = true
+  try {
+    const applied = await setAutoStart(next)
+    settingsStore.updateLocal({ autoStart: applied })
+    autoStartError.value = ''
+  } catch (error) {
+    input.checked = current
+    autoStartError.value = errorText(error, '保存开机自启设置失败')
+  } finally {
+    savingAutoStart.value = false
+  }
+}
+
+/* ---------- 快捷键录制 ---------- */
+
+const recording = ref(false)
+const savingShortcut = ref(false)
+const shortcutError = ref('')
+
+/// 纯修饰键不构成主键，录制时忽略
+const MODIFIER_KEYS = new Set([
+  'Control',
+  'Alt',
+  'Shift',
+  'Meta',
+  'OS',
+  'Super',
+  'Win',
+  'AltGraph',
+  'CapsLock',
+])
+
+function errorText(error: unknown, fallback: string): string {
+  if (typeof error === 'string' && error.trim()) {
+    return error
+  }
+  if (error instanceof Error && error.message) {
+    return error.message
+  }
+  return fallback
+}
+
+/// 主键只接受字母、数字、Space、F1-F12
+function resolveMainKey(event: KeyboardEvent): string | null {
+  const key = event.key
+  if (/^[a-z]$/i.test(key)) {
+    return key.toUpperCase()
+  }
+  if (/^[0-9]$/.test(key)) {
+    return key
+  }
+  if (key === ' ' || key === 'Spacebar') {
+    return 'Space'
+  }
+  if (/^F([1-9]|1[0-2])$/i.test(key)) {
+    return key.toUpperCase()
+  }
+  return null
+}
+
+/// 修饰键顺序固定为 Ctrl、Alt、Shift、Super
+function buildShortcut(event: KeyboardEvent, mainKey: string): string {
+  const parts: string[] = []
+  if (event.ctrlKey) {
+    parts.push('Ctrl')
+  }
+  if (event.altKey) {
+    parts.push('Alt')
+  }
+  if (event.shiftKey) {
+    parts.push('Shift')
+  }
+  if (event.metaKey) {
+    parts.push('Super')
+  }
+  parts.push(mainKey)
+  return parts.join('+')
+}
+
+async function commitShortcut(shortcut: string) {
+  if (savingShortcut.value) {
+    return
+  }
+  savingShortcut.value = true
+  shortcutError.value = ''
+  try {
+    await updateShortcut(shortcut)
+    settingsStore.updateLocal({ globalShortcut: shortcut })
+    stopRecording()
+  } catch (error) {
+    shortcutError.value = errorText(
+      error,
+      '快捷键保存失败，请更换组合后重试',
+    )
+    console.warn('[settings] 更新快捷键失败', error)
+  } finally {
+    savingShortcut.value = false
+  }
+}
+
+function onRecordKeydown(event: KeyboardEvent) {
+  if (!recording.value) {
+    return
+  }
+  // 录制期间吞掉按键，避免触发 Esc 隐藏窗口、Ctrl+Z 撤销等全局行为
+  event.preventDefault()
+  event.stopPropagation()
+
+  if (savingShortcut.value) {
+    return
+  }
+  if (event.key === 'Escape') {
+    stopRecording()
+    return
+  }
+  if (MODIFIER_KEYS.has(event.key)) {
+    return
+  }
+
+  const mainKey = resolveMainKey(event)
+  if (!mainKey) {
+    shortcutError.value = '不支持的按键，请使用字母、数字、Space 或 F1-F12'
+    return
+  }
+  void commitShortcut(buildShortcut(event, mainKey))
+}
+
+function startRecording() {
+  stopMacroRecording()
+  recording.value = true
+  shortcutError.value = ''
+  window.addEventListener('keydown', onRecordKeydown, true)
+}
+
+function stopRecording() {
+  recording.value = false
+  window.removeEventListener('keydown', onRecordKeydown, true)
+}
+
+const shortcutDisplay = computed(() =>
+  recording.value
+    ? '请按下新快捷键，Esc 取消'
+    : settingsStore.settings.globalShortcut,
+)
+
+/// 打开时刷新宏列表；关闭时退出所有录制，避免残留监听
+watch(
+  () => uiStore.settingsOpen,
+  (open) => {
+    if (open) {
+      void loadMacros()
+    } else {
+      stopRecording()
+      stopMacroRecording()
+    }
+  },
+)
+
+onUnmounted(() => {
+  stopRecording()
+  stopMacroRecording()
+})
+
+/* ---------- 边缘触发设置 ---------- */
+
+const edgeSenseWidth = ref(settingsStore.settings.edgeSenseWidth)
+const edgeTriggerDelayMs = ref(settingsStore.settings.edgeTriggerDelayMs)
+const edgeWidthError = ref('')
+const edgeDelayError = ref('')
+const savingEdgeWidth = ref(false)
+const savingEdgeDelay = ref(false)
+
+watch(
+  () => settingsStore.settings.edgeSenseWidth,
+  (value) => {
+    edgeSenseWidth.value = value
+  },
+)
+watch(
+  () => settingsStore.settings.edgeTriggerDelayMs,
+  (value) => {
+    edgeTriggerDelayMs.value = value
+  },
+)
+
+function parseEdgeInteger(
+  value: unknown,
+  min: number,
+  max: number,
+): number | null {
+  if (typeof value === 'string' && value.trim() === '') {
+    return null
+  }
+  const parsed = typeof value === 'number' ? value : Number(value)
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    return null
+  }
+  return parsed
+}
+
+async function commitEdgeSenseWidth() {
+  if (savingEdgeWidth.value) {
+    return
+  }
+  const current = settingsStore.settings.edgeSenseWidth
+  const next = parseEdgeInteger(edgeSenseWidth.value, 1, 64)
+  if (next === null) {
+    edgeSenseWidth.value = current
+    edgeWidthError.value = '感应区宽度需为 1 到 64 的整数'
+    return
+  }
+  if (next === current) {
+    edgeSenseWidth.value = current
+    edgeWidthError.value = ''
+    return
+  }
+
+  savingEdgeWidth.value = true
+  try {
+    await saveSetting('edge_sense_width', String(next))
+    settingsStore.updateLocal({ edgeSenseWidth: next })
+    edgeSenseWidth.value = next
+    edgeWidthError.value = ''
+  } catch (error) {
+    edgeSenseWidth.value = current
+    edgeWidthError.value = errorText(error, '保存感应区宽度失败')
+    console.warn('[settings] 保存感应区宽度失败', error)
+  } finally {
+    savingEdgeWidth.value = false
+  }
+}
+
+async function commitEdgeTriggerDelayMs() {
+  if (savingEdgeDelay.value) {
+    return
+  }
+  const current = settingsStore.settings.edgeTriggerDelayMs
+  const next = parseEdgeInteger(edgeTriggerDelayMs.value, 0, 2000)
+  if (next === null) {
+    edgeTriggerDelayMs.value = current
+    edgeDelayError.value = '触发延迟需为 0 到 2000 的整数'
+    return
+  }
+  if (next === current) {
+    edgeTriggerDelayMs.value = current
+    edgeDelayError.value = ''
+    return
+  }
+
+  savingEdgeDelay.value = true
+  try {
+    await saveSetting('edge_trigger_delay_ms', String(next))
+    settingsStore.updateLocal({ edgeTriggerDelayMs: next })
+    edgeTriggerDelayMs.value = next
+    edgeDelayError.value = ''
+  } catch (error) {
+    edgeTriggerDelayMs.value = current
+    edgeDelayError.value = errorText(error, '保存触发延迟失败')
+    console.warn('[settings] 保存触发延迟失败', error)
+  } finally {
+    savingEdgeDelay.value = false
+  }
+}
+
+/* ---------- 剪贴板设置 ---------- */
+
+const clipboardLimit = ref(settingsStore.settings.clipboardLimit)
+const clipboardError = ref('')
+const savingLimit = ref(false)
+const savingAutoPaste = ref(false)
+
+watch(
+  () => settingsStore.settings.clipboardLimit,
+  (value) => {
+    clipboardLimit.value = value
+  },
+)
+
+function parseLimit(value: unknown): number | null {
+  const parsed = typeof value === 'number' ? value : Number(value)
+  if (!Number.isInteger(parsed) || parsed < 10 || parsed > 1000) {
+    return null
+  }
+  return parsed
+}
+
+async function commitClipboardLimit() {
+  if (savingLimit.value) {
+    return
+  }
+  const current = settingsStore.settings.clipboardLimit
+  const next = parseLimit(clipboardLimit.value)
+  if (next === null) {
+    clipboardLimit.value = current
+    clipboardError.value = '剪贴板保留条数需为 10 到 1000 的整数'
+    return
+  }
+  if (next === current) {
+    clipboardLimit.value = current
+    clipboardError.value = ''
+    return
+  }
+
+  savingLimit.value = true
+  try {
+    await saveSetting('clipboard_limit', String(next))
+    settingsStore.updateLocal({ clipboardLimit: next })
+    clipboardLimit.value = next
+    clipboardError.value = ''
+  } catch (error) {
+    clipboardLimit.value = current
+    clipboardError.value = errorText(error, '保存剪贴板保留条数失败')
+    console.warn('[settings] 保存剪贴板保留条数失败', error)
+  } finally {
+    savingLimit.value = false
+  }
+}
+
+/* ---------- AI 设置 ---------- */
+
+const aiEndpoint = ref(settingsStore.settings.aiEndpoint)
+const aiModel = ref(settingsStore.settings.aiModel)
+const aiApiKey = ref(settingsStore.settings.aiApiKey)
+const aiError = ref('')
+const aiStatus = ref('')
+const savingAi = ref(false)
+const testingAi = ref(false)
+
+watch(
+  () => settingsStore.settings.aiEndpoint,
+  (value) => {
+    aiEndpoint.value = value
+  },
+)
+watch(
+  () => settingsStore.settings.aiModel,
+  (value) => {
+    aiModel.value = value
+  },
+)
+watch(
+  () => settingsStore.settings.aiApiKey,
+  (value) => {
+    aiApiKey.value = value
+  },
+)
+
+async function saveAiText(
+  key: 'ai_endpoint' | 'ai_model' | 'ai_api_key',
+  value: string,
+  field: 'aiEndpoint' | 'aiModel' | 'aiApiKey',
+): Promise<boolean> {
+  const trimmed = value.trim()
+  if (trimmed === settingsStore.settings[field]) {
+    return true
+  }
+  savingAi.value = true
+  try {
+    await saveSetting(key, trimmed)
+    if (field === 'aiEndpoint') {
+      settingsStore.updateLocal({ aiEndpoint: trimmed })
+    } else if (field === 'aiModel') {
+      settingsStore.updateLocal({ aiModel: trimmed })
+    } else {
+      settingsStore.updateLocal({ aiApiKey: trimmed })
+    }
+    aiError.value = ''
+    aiStatus.value = ''
+    return true
+  } catch (error) {
+    aiError.value = errorText(error, '保存 AI 设置失败')
+    console.warn('[settings] 保存 AI 设置失败', error)
+    return false
+  } finally {
+    savingAi.value = false
+  }
+}
+
+function commitAiEndpoint() {
+  void saveAiText('ai_endpoint', aiEndpoint.value, 'aiEndpoint')
+}
+
+function commitAiModel() {
+  void saveAiText('ai_model', aiModel.value, 'aiModel')
+}
+
+function commitAiApiKey() {
+  void saveAiText('ai_api_key', aiApiKey.value, 'aiApiKey')
+}
+
+async function onAiEnabledChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.aiEnabled
+  if (next === current) {
+    return
+  }
+
+  savingAi.value = true
+  try {
+    await saveSetting('ai_enabled', next ? 'true' : 'false')
+    settingsStore.updateLocal({ aiEnabled: next })
+    aiError.value = ''
+    aiStatus.value = ''
+  } catch (error) {
+    input.checked = current
+    aiError.value = errorText(error, '保存 AI 开关失败')
+    console.warn('[settings] 保存 AI 开关失败', error)
+  } finally {
+    savingAi.value = false
+  }
+}
+
+/// 先落盘当前输入，再用最新配置测试连接
+async function testAiConnection() {
+  if (testingAi.value) {
+    return
+  }
+  aiError.value = ''
+  aiStatus.value = ''
+
+  const saved =
+    (await saveAiText('ai_endpoint', aiEndpoint.value, 'aiEndpoint')) &&
+    (await saveAiText('ai_model', aiModel.value, 'aiModel')) &&
+    (await saveAiText('ai_api_key', aiApiKey.value, 'aiApiKey'))
+  if (!saved) {
+    return
+  }
+
+  testingAi.value = true
+  try {
+    const reply = await aiTestConnection()
+    aiStatus.value = `连接成功：${reply}`
+  } catch (error) {
+    aiError.value = errorText(error, 'AI 连接测试失败')
+    console.warn('[settings] AI 连接测试失败', error)
+  } finally {
+    testingAi.value = false
+  }
+}
+
+async function onAutoPasteChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.clipboardAutoPaste
+  if (next === current) {
+    return
+  }
+
+  savingAutoPaste.value = true
+  try {
+    await saveSetting('clipboard_auto_paste', next ? 'true' : 'false')
+    settingsStore.updateLocal({ clipboardAutoPaste: next })
+    clipboardError.value = ''
+  } catch (error) {
+    input.checked = current
+    clipboardError.value = errorText(error, '保存自动粘贴设置失败')
+    console.warn('[settings] 保存自动粘贴设置失败', error)
+  } finally {
+    savingAutoPaste.value = false
+  }
+}
+
+/* ---------- 自定义宏 ---------- */
+
+interface MacroActionDraft {
+  type: MacroActionType
+  content: string
+  sourcePath: string
+  targetDir: string
+  text: string
+  url: string
+  command: string
+  argsText: string
+}
+
+interface MacroDraft {
+  id: number | null
+  name: string
+  shortcut: string
+  actions: MacroActionDraft[]
+  enabled: boolean
+}
+
+const macros = ref<Macro[]>([])
+const macrosError = ref('')
+const macrosLoading = ref(false)
+const macroDraft = ref<MacroDraft | null>(null)
+const macroSaving = ref(false)
+const macroRunningId = ref<number | null>(null)
+const pendingDeleteMacroId = ref<number | null>(null)
+const recordingMacro = ref(false)
+
+async function loadMacros() {
+  macrosLoading.value = true
+  try {
+    macros.value = await listMacros()
+  } catch (error) {
+    macrosError.value = errorText(error, '读取宏列表失败')
+    console.warn('[settings] 读取宏列表失败', error)
+  } finally {
+    macrosLoading.value = false
+  }
+}
+
+function toDraft(macro: Macro): MacroDraft {
+  return {
+    id: macro.id,
+    name: macro.name,
+    shortcut: macro.shortcut,
+    enabled: macro.enabled,
+    actions: macro.actions.map((action) => ({
+      type: action.type,
+      content: action.content ?? '',
+      sourcePath: action.sourcePath ?? '',
+      targetDir: action.targetDir ?? '',
+      text: action.text ?? '',
+      url: action.url ?? '',
+      command: action.command ?? '',
+      argsText: (action.args ?? []).join('\n'),
+    })),
+  }
+}
+
+function emptyAction(type: MacroActionType): MacroActionDraft {
+  return {
+    type,
+    content: '',
+    sourcePath: '',
+    targetDir: '',
+    text: '',
+    url: '',
+    command: '',
+    argsText: '',
+  }
+}
+
+function toAction(draft: MacroActionDraft): MacroAction {
+  switch (draft.type) {
+    case 'write_note':
+      return { type: 'write_note', content: draft.content }
+    case 'move_file':
+      return {
+        type: 'move_file',
+        sourcePath: draft.sourcePath,
+        targetDir: draft.targetDir,
+      }
+    case 'set_clipboard':
+      return { type: 'set_clipboard', text: draft.text }
+    case 'open_url':
+      return { type: 'open_url', url: draft.url }
+    case 'run_command':
+      return {
+        type: 'run_command',
+        command: draft.command,
+        args: draft.argsText
+          .split('\n')
+          .map((arg) => arg.trim())
+          .filter(Boolean),
+      }
+  }
+}
+
+function startCreateMacro() {
+  stopRecording()
+  stopMacroRecording()
+  macrosError.value = ''
+  pendingDeleteMacroId.value = null
+  macroDraft.value = {
+    id: null,
+    name: '',
+    shortcut: '',
+    actions: [],
+    enabled: true,
+  }
+}
+
+function startEditMacro(macro: Macro) {
+  stopRecording()
+  stopMacroRecording()
+  macrosError.value = ''
+  pendingDeleteMacroId.value = null
+  macroDraft.value = toDraft(macro)
+}
+
+function cancelMacroEdit() {
+  stopMacroRecording()
+  macroDraft.value = null
+  macrosError.value = ''
+}
+
+function addMacroAction(type: MacroActionType) {
+  macroDraft.value?.actions.push(emptyAction(type))
+}
+
+function onAddActionType(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const type = select.value as MacroActionType | ''
+  select.value = ''
+  if (!type || !macroDraft.value) {
+    return
+  }
+  addMacroAction(type)
+}
+
+function removeMacroAction(index: number) {
+  macroDraft.value?.actions.splice(index, 1)
+}
+
+function onMacroRecordKeydown(event: KeyboardEvent) {
+  if (!recordingMacro.value) {
+    return
+  }
+  // 录制期间吞掉按键，避免触发 Esc 隐藏窗口等全局行为
+  event.preventDefault()
+  event.stopPropagation()
+
+  if (event.key === 'Escape') {
+    stopMacroRecording()
+    return
+  }
+  if (MODIFIER_KEYS.has(event.key)) {
+    return
+  }
+
+  const mainKey = resolveMainKey(event)
+  if (!mainKey) {
+    macrosError.value = '不支持的按键，请使用字母、数字、Space 或 F1-F12'
+    return
+  }
+  if (macroDraft.value) {
+    macroDraft.value.shortcut = buildShortcut(event, mainKey)
+  }
+  stopMacroRecording()
+}
+
+function startMacroRecording() {
+  stopRecording()
+  recordingMacro.value = true
+  macrosError.value = ''
+  window.addEventListener('keydown', onMacroRecordKeydown, true)
+}
+
+function stopMacroRecording() {
+  recordingMacro.value = false
+  window.removeEventListener('keydown', onMacroRecordKeydown, true)
+}
+
+async function saveMacro() {
+  const draft = macroDraft.value
+  if (!draft || macroSaving.value) {
+    return
+  }
+  macrosError.value = ''
+
+  if (!draft.name.trim()) {
+    macrosError.value = '请填写宏名称'
+    return
+  }
+  if (!draft.shortcut.trim()) {
+    macrosError.value = '请录制快捷键'
+    return
+  }
+  if (draft.actions.length === 0) {
+    macrosError.value = '请至少添加一个动作'
+    return
+  }
+
+  const actions = draft.actions.map(toAction)
+  macroSaving.value = true
+  try {
+    if (draft.id === null) {
+      await createMacro(draft.name, draft.shortcut, actions)
+    } else {
+      await updateMacro(
+        draft.id,
+        draft.name,
+        draft.shortcut,
+        actions,
+        draft.enabled,
+      )
+    }
+    macroDraft.value = null
+    await loadMacros()
+  } catch (error) {
+    macrosError.value = errorText(error, '保存宏失败')
+    console.warn('[settings] 保存宏失败', error)
+  } finally {
+    macroSaving.value = false
+  }
+}
+
+async function toggleMacroEnabled(macro: Macro) {
+  const next = !macro.enabled
+  try {
+    await setMacroEnabled(macro.id, next)
+    macro.enabled = next
+    macrosError.value = ''
+  } catch (error) {
+    macrosError.value = errorText(error, '更新宏状态失败')
+    console.warn('[settings] 更新宏状态失败', error)
+  }
+}
+
+async function runMacroNow(macro: Macro) {
+  if (macroRunningId.value !== null) {
+    return
+  }
+  macroRunningId.value = macro.id
+  macrosError.value = ''
+  try {
+    await runMacro(macro.id)
+  } catch (error) {
+    macrosError.value = errorText(error, '执行宏失败')
+    console.warn('[settings] 执行宏失败', error)
+  } finally {
+    macroRunningId.value = null
+  }
+}
+
+async function confirmDeleteMacro(id: number) {
+  try {
+    await deleteMacro(id)
+    pendingDeleteMacroId.value = null
+    if (macroDraft.value?.id === id) {
+      macroDraft.value = null
+    }
+    await loadMacros()
+  } catch (error) {
+    macrosError.value = errorText(error, '删除宏失败')
+    console.warn('[settings] 删除宏失败', error)
+  }
+}
+
+/* ---------- 局域网共享设置 ---------- */
+
+const sharePort = ref(String(settingsStore.settings.sharePort))
+const shareTtl = ref(String(settingsStore.settings.shareTtlMinutes))
+const shareTunnelUrl = ref(settingsStore.settings.shareTunnelUrl)
+const shareSettingsError = ref('')
+const savingShare = ref(false)
+
+watch(
+  () => settingsStore.settings.sharePort,
+  (value) => {
+    sharePort.value = String(value)
+  },
+)
+watch(
+  () => settingsStore.settings.shareTtlMinutes,
+  (value) => {
+    shareTtl.value = String(value)
+  },
+)
+watch(
+  () => settingsStore.settings.shareTunnelUrl,
+  (value) => {
+    shareTunnelUrl.value = value
+  },
+)
+
+async function persistShareSetting(
+  key:
+    | 'share_port'
+    | 'share_ttl_minutes'
+    | 'share_tunnel_enabled'
+    | 'share_tunnel_url'
+    | 'share_one_time'
+    | 'share_permanent',
+  value: string,
+  apply: () => void,
+  label: string,
+): Promise<boolean> {
+  savingShare.value = true
+  try {
+    await saveSetting(key, value)
+    apply()
+    shareSettingsError.value = ''
+    return true
+  } catch (error) {
+    shareSettingsError.value = errorText(error, label)
+    console.warn(`[settings] ${label}`, error)
+    return false
+  } finally {
+    savingShare.value = false
+  }
+}
+
+async function commitSharePort() {
+  const parsed = Number.parseInt(sharePort.value, 10)
+  if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
+    shareSettingsError.value = '端口需为 1024-65535 的整数'
+    sharePort.value = String(settingsStore.settings.sharePort)
+    return
+  }
+  sharePort.value = String(parsed)
+  if (parsed === settingsStore.settings.sharePort) {
+    return
+  }
+  await persistShareSetting(
+    'share_port',
+    String(parsed),
+    () => settingsStore.updateLocal({ sharePort: parsed }),
+    '保存分享端口失败',
+  )
+}
+
+async function commitShareTtl() {
+  const parsed = Number.parseInt(shareTtl.value, 10)
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1440) {
+    shareSettingsError.value = '有效期需为 1-1440 分钟'
+    shareTtl.value = String(settingsStore.settings.shareTtlMinutes)
+    return
+  }
+  shareTtl.value = String(parsed)
+  if (parsed === settingsStore.settings.shareTtlMinutes) {
+    return
+  }
+  await persistShareSetting(
+    'share_ttl_minutes',
+    String(parsed),
+    () => settingsStore.updateLocal({ shareTtlMinutes: parsed }),
+    '保存分享有效期失败',
+  )
+}
+
+async function onShareOneTimeChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.shareOneTime
+  if (next === current) {
+    return
+  }
+  const saved = await persistShareSetting(
+    'share_one_time',
+    next ? 'true' : 'false',
+    () => settingsStore.updateLocal({ shareOneTime: next }),
+    '保存“仅可下载一次”开关失败',
+  )
+  if (!saved) {
+    input.checked = current
+  }
+}
+
+async function onSharePermanentChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.sharePermanent
+  if (next === current) {
+    return
+  }
+  const saved = await persistShareSetting(
+    'share_permanent',
+    next ? 'true' : 'false',
+    () => settingsStore.updateLocal({ sharePermanent: next }),
+    '保存“永久有效”开关失败',
+  )
+  if (!saved) {
+    input.checked = current
+  }
+}
+
+async function onShareTunnelChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.shareTunnelEnabled
+  if (next === current) {
+    return
+  }
+  const saved = await persistShareSetting(
+    'share_tunnel_enabled',
+    next ? 'true' : 'false',
+    () => settingsStore.updateLocal({ shareTunnelEnabled: next }),
+    '保存公网隧道开关失败',
+  )
+  if (!saved) {
+    input.checked = current
+  }
+}
+
+async function commitShareTunnelUrl() {
+  const trimmed = shareTunnelUrl.value.trim()
+  if (trimmed === settingsStore.settings.shareTunnelUrl) {
+    shareTunnelUrl.value = trimmed
+    return
+  }
+  await persistShareSetting(
+    'share_tunnel_url',
+    trimmed,
+    () => settingsStore.updateLocal({ shareTunnelUrl: trimmed }),
+    '保存隧道地址失败',
+  )
+  shareTunnelUrl.value = trimmed
+}
+
+/* ---------- 使用习惯 ---------- */
+
+const FEATURE_LABELS: Record<string, string> = {
+  notes: '备忘',
+  files: '文件',
+  clipboard: '剪贴板',
+  actions: '自定义功能',
+}
+
+const habitSummary = ref<HabitSummary | null>(null)
+const habitError = ref('')
+const habitLoading = ref(false)
+const savingHabitStats = ref(false)
+const savingHabitHint = ref(false)
+const confirmingClearHabit = ref(false)
+const clearingHabit = ref(false)
+
+const topFeatureLabel = computed(() => {
+  const feature = habitSummary.value?.topFeature
+  if (!feature) {
+    return '暂无'
+  }
+  return FEATURE_LABELS[feature] ?? feature
+})
+
+const topHourLabel = computed(() => {
+  const hour = habitSummary.value?.topHour
+  if (hour === null || hour === undefined) {
+    return '暂无'
+  }
+  return `${String(hour).padStart(2, '0')}:00`
+})
+
+async function loadHabitSummary() {
+  if (!settingsStore.settings.habitStatsEnabled) {
+    habitSummary.value = null
+    return
+  }
+  habitLoading.value = true
+  try {
+    habitSummary.value = await getHabitSummary()
+    habitError.value = ''
+  } catch (error) {
+    habitError.value = errorText(error, '读取习惯统计失败')
+    console.warn('[settings] 读取习惯统计失败', error)
+  } finally {
+    habitLoading.value = false
+  }
+}
+
+/// 打开设置或统计开关变化时刷新摘要，关闭时收起内联确认
+watch(
+  () => [uiStore.settingsOpen, settingsStore.settings.habitStatsEnabled] as const,
+  ([open, enabled]) => {
+    if (!open) {
+      confirmingClearHabit.value = false
+      return
+    }
+    if (enabled) {
+      void loadHabitSummary()
+    } else {
+      habitSummary.value = null
+      habitError.value = ''
+    }
+  },
+)
+
+async function onHabitStatsChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.habitStatsEnabled
+  if (next === current) {
+    return
+  }
+
+  savingHabitStats.value = true
+  try {
+    await saveSetting('habit_stats_enabled', String(next))
+    settingsStore.updateLocal({ habitStatsEnabled: next })
+    habitError.value = ''
+    confirmingClearHabit.value = false
+  } catch (error) {
+    input.checked = current
+    habitError.value = errorText(error, '保存习惯统计开关失败')
+    console.warn('[settings] 保存习惯统计开关失败', error)
+  } finally {
+    savingHabitStats.value = false
+  }
+}
+
+async function onHabitHintChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.habitHintEnabled
+  if (next === current) {
+    return
+  }
+
+  savingHabitHint.value = true
+  try {
+    await saveSetting('habit_hint_enabled', String(next))
+    settingsStore.updateLocal({ habitHintEnabled: next })
+    habitError.value = ''
+  } catch (error) {
+    input.checked = current
+    habitError.value = errorText(error, '保存习惯提示开关失败')
+    console.warn('[settings] 保存习惯提示开关失败', error)
+  } finally {
+    savingHabitHint.value = false
+  }
+}
+
+async function confirmClearHabitStats() {
+  if (clearingHabit.value) {
+    return
+  }
+  clearingHabit.value = true
+  try {
+    await clearHabitStats()
+    confirmingClearHabit.value = false
+    habitError.value = ''
+    await loadHabitSummary()
+  } catch (error) {
+    habitError.value = errorText(error, '清空习惯统计失败')
+    console.warn('[settings] 清空习惯统计失败', error)
+  } finally {
+    clearingHabit.value = false
+  }
+}
+</script>
+
+<template>
+  <Transition name="settings-drawer">
+    <aside
+      v-if="uiStore.settingsOpen"
+      class="settings-panel"
+      aria-label="设置"
+    >
+      <header class="settings-header">
+        <h2 class="settings-title">
+          设置
+        </h2>
+        <button
+          type="button"
+          class="icon-btn"
+          title="关闭设置"
+          aria-label="关闭设置"
+          @click="uiStore.toggleSettings()"
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </button>
+      </header>
+
+      <div class="settings-body">
+        <section class="settings-section">
+          <h3 class="settings-section-title">
+            快捷键
+          </h3>
+          <div class="settings-row">
+            <span
+              class="shortcut-display"
+              :class="{ recording }"
+              :title="settingsStore.settings.globalShortcut"
+            >
+              {{ shortcutDisplay }}
+            </span>
+            <button
+              v-if="!recording"
+              type="button"
+              class="settings-action"
+              @click="startRecording"
+            >
+              修改
+            </button>
+            <button
+              v-else
+              type="button"
+              class="settings-action"
+              @click="stopRecording"
+            >
+              取消
+            </button>
+          </div>
+          <p
+            v-if="shortcutError"
+            class="settings-error"
+          >
+            {{ shortcutError }}
+          </p>
+        </section>
+
+        <section class="settings-section">
+          <h3 class="settings-section-title">
+            启动
+          </h3>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="auto-start"
+            >
+              开机自动启动
+            </label>
+            <input
+              id="auto-start"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.autoStart"
+              :disabled="savingAutoStart"
+              @change="onAutoStartChange"
+            >
+          </div>
+          <p class="settings-hint">
+            登录 Windows 后自动在托盘启动 CraftingTable。
+          </p>
+          <p
+            v-if="autoStartError"
+            class="settings-error"
+          >
+            {{ autoStartError }}
+          </p>
+        </section>
+
+        <section class="settings-section">
+          <h3 class="settings-section-title">
+            边缘触发
+          </h3>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="edge-sense-width"
+            >
+              感应区宽度（px）
+            </label>
+            <input
+              id="edge-sense-width"
+              v-model.number="edgeSenseWidth"
+              class="number-input"
+              type="number"
+              min="1"
+              max="64"
+              step="1"
+              :disabled="savingEdgeWidth"
+              @change="commitEdgeSenseWidth"
+              @blur="commitEdgeSenseWidth"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="edge-trigger-delay"
+            >
+              触发延迟（ms）
+            </label>
+            <input
+              id="edge-trigger-delay"
+              v-model.number="edgeTriggerDelayMs"
+              class="number-input"
+              type="number"
+              min="0"
+              max="2000"
+              step="1"
+              :disabled="savingEdgeDelay"
+              @change="commitEdgeTriggerDelayMs"
+              @blur="commitEdgeTriggerDelayMs"
+            >
+          </div>
+          <p
+            v-if="edgeWidthError"
+            class="settings-error"
+          >
+            {{ edgeWidthError }}
+          </p>
+          <p
+            v-if="edgeDelayError"
+            class="settings-error"
+          >
+            {{ edgeDelayError }}
+          </p>
+          <p class="settings-hint">
+            修改后立即生效，无需重启；窗口出现/收起不播放位移动画。
+          </p>
+        </section>
+
+        <section class="settings-section">
+          <h3 class="settings-section-title">
+            剪贴板
+          </h3>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="clipboard-limit"
+            >
+              保留条数
+            </label>
+            <input
+              id="clipboard-limit"
+              v-model.number="clipboardLimit"
+              class="number-input"
+              type="number"
+              min="10"
+              max="1000"
+              step="1"
+              :disabled="savingLimit"
+              @change="commitClipboardLimit"
+              @blur="commitClipboardLimit"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="clipboard-auto-paste"
+            >
+              自动粘贴
+            </label>
+            <input
+              id="clipboard-auto-paste"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.clipboardAutoPaste"
+              :disabled="savingAutoPaste"
+              @change="onAutoPasteChange"
+            >
+          </div>
+          <p
+            v-if="clipboardError"
+            class="settings-error"
+          >
+            {{ clipboardError }}
+          </p>
+        </section>
+
+        <section class="settings-section">
+          <h3 class="settings-section-title">
+            AI 整理
+          </h3>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="ai-enabled"
+            >
+              启用 AI
+            </label>
+            <input
+              id="ai-enabled"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.aiEnabled"
+              :disabled="savingAi"
+              @change="onAiEnabledChange"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="ai-endpoint"
+            >
+              接口地址
+            </label>
+            <input
+              id="ai-endpoint"
+              v-model="aiEndpoint"
+              class="text-input"
+              type="url"
+              placeholder="https://api.openai.com/v1"
+              :disabled="savingAi"
+              @change="commitAiEndpoint"
+              @blur="commitAiEndpoint"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="ai-model"
+            >
+              模型
+            </label>
+            <input
+              id="ai-model"
+              v-model="aiModel"
+              class="text-input"
+              type="text"
+              placeholder="gpt-4o-mini"
+              :disabled="savingAi"
+              @change="commitAiModel"
+              @blur="commitAiModel"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="ai-api-key"
+            >
+              API Key
+            </label>
+            <input
+              id="ai-api-key"
+              v-model="aiApiKey"
+              class="text-input"
+              type="password"
+              placeholder="留空表示无需鉴权"
+              autocomplete="off"
+              :disabled="savingAi"
+              @change="commitAiApiKey"
+              @blur="commitAiApiKey"
+            >
+          </div>
+          <div class="settings-row">
+            <span class="settings-label">连接测试</span>
+            <button
+              type="button"
+              class="settings-action"
+              :disabled="testingAi || savingAi"
+              @click="testAiConnection"
+            >
+              {{ testingAi ? '测试中…' : '测试连接' }}
+            </button>
+          </div>
+          <p
+            v-if="aiError"
+            class="settings-error"
+          >
+            {{ aiError }}
+          </p>
+          <p
+            v-else-if="aiStatus"
+            class="settings-hint"
+          >
+            {{ aiStatus }}
+          </p>
+          <p class="settings-hint">
+            AI 默认关闭；仅在点击「AI 整理 / AI 分组」或「测试连接」时联网，Key 仅保存在本地数据库。
+          </p>
+        </section>
+
+        <section class="settings-section">
+          <div class="macros-header">
+            <h3 class="settings-section-title">
+              宏
+            </h3>
+            <button
+              type="button"
+              class="settings-action"
+              :disabled="macroSaving"
+              @click="startCreateMacro"
+            >
+              新建宏
+            </button>
+          </div>
+
+          <p
+            v-if="macrosLoading"
+            class="settings-hint"
+          >
+            正在加载宏…
+          </p>
+          <p
+            v-else-if="macros.length === 0 && !macroDraft"
+            class="settings-hint"
+          >
+            还没有宏。宏可以把全局快捷键绑定到一组动作。
+          </p>
+
+          <div
+            v-if="macros.length > 0"
+            class="macro-list"
+          >
+            <div
+              v-for="macro in macros"
+              :key="macro.id"
+              class="macro-row"
+            >
+              <div class="macro-row-main">
+                <span class="macro-name">{{ macro.name }}</span>
+                <span class="macro-shortcut">{{ macro.shortcut }}</span>
+              </div>
+              <div class="macro-row-actions">
+                <input
+                  class="settings-toggle"
+                  type="checkbox"
+                  :checked="macro.enabled"
+                  :aria-label="`启用宏 ${macro.name}`"
+                  @change="toggleMacroEnabled(macro)"
+                >
+                <button
+                  type="button"
+                  class="macro-btn"
+                  :disabled="macroRunningId !== null"
+                  @click="runMacroNow(macro)"
+                >
+                  {{ macroRunningId === macro.id ? '执行中…' : '执行' }}
+                </button>
+                <button
+                  type="button"
+                  class="macro-btn"
+                  @click="startEditMacro(macro)"
+                >
+                  编辑
+                </button>
+                <template v-if="pendingDeleteMacroId === macro.id">
+                  <button
+                    type="button"
+                    class="macro-btn danger"
+                    @click="confirmDeleteMacro(macro.id)"
+                  >
+                    确认
+                  </button>
+                  <button
+                    type="button"
+                    class="macro-btn"
+                    @click="pendingDeleteMacroId = null"
+                  >
+                    取消
+                  </button>
+                </template>
+                <button
+                  v-else
+                  type="button"
+                  class="macro-btn danger"
+                  @click="pendingDeleteMacroId = macro.id"
+                >
+                  删除
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div
+            v-if="macroDraft"
+            class="macro-editor"
+          >
+            <div class="settings-row">
+              <label
+                class="settings-label"
+                for="macro-name"
+              >
+                名称
+              </label>
+              <input
+                id="macro-name"
+                v-model="macroDraft.name"
+                class="text-input"
+                type="text"
+                placeholder="例如：记录灵感"
+                :disabled="macroSaving"
+              >
+            </div>
+            <div class="settings-row">
+              <span class="settings-label">快捷键</span>
+              <span
+                class="shortcut-display"
+                :class="{ recording: recordingMacro }"
+              >
+                {{
+                  recordingMacro
+                    ? '请按下快捷键，Esc 取消'
+                    : macroDraft.shortcut || '未录制'
+                }}
+              </span>
+              <button
+                v-if="!recordingMacro"
+                type="button"
+                class="settings-action"
+                :disabled="macroSaving"
+                @click="startMacroRecording"
+              >
+                录制
+              </button>
+              <button
+                v-else
+                type="button"
+                class="settings-action"
+                @click="stopMacroRecording"
+              >
+                取消
+              </button>
+            </div>
+
+            <div class="macro-actions-header">
+              <span class="settings-section-title">动作</span>
+              <select
+                class="macro-type-select"
+                :disabled="macroSaving"
+                @change="onAddActionType"
+              >
+                <option value="">
+                  + 添加动作
+                </option>
+                <option value="write_note">
+                  写临时便签
+                </option>
+                <option value="move_file">
+                  移动文件
+                </option>
+                <option value="set_clipboard">
+                  写剪贴板
+                </option>
+                <option value="open_url">
+                  打开链接
+                </option>
+                <option value="run_command">
+                  执行命令
+                </option>
+              </select>
+            </div>
+
+            <div
+              v-for="(action, index) in macroDraft.actions"
+              :key="index"
+              class="macro-action"
+            >
+              <div class="macro-action-head">
+                <select
+                  v-model="action.type"
+                  class="macro-type-select"
+                  :disabled="macroSaving"
+                >
+                  <option value="write_note">
+                    写临时便签
+                  </option>
+                  <option value="move_file">
+                    移动文件
+                  </option>
+                  <option value="set_clipboard">
+                    写剪贴板
+                  </option>
+                  <option value="open_url">
+                    打开链接
+                  </option>
+                  <option value="run_command">
+                    执行命令
+                  </option>
+                </select>
+                <button
+                  type="button"
+                  class="macro-btn danger"
+                  :disabled="macroSaving"
+                  @click="removeMacroAction(index)"
+                >
+                  移除
+                </button>
+              </div>
+
+              <textarea
+                v-if="action.type === 'write_note'"
+                v-model="action.content"
+                class="macro-textarea"
+                placeholder="便签内容"
+                :disabled="macroSaving"
+              />
+              <template v-else-if="action.type === 'move_file'">
+                <input
+                  v-model="action.sourcePath"
+                  class="text-input macro-field"
+                  type="text"
+                  placeholder="源文件路径"
+                  :disabled="macroSaving"
+                >
+                <input
+                  v-model="action.targetDir"
+                  class="text-input macro-field"
+                  type="text"
+                  placeholder="目标目录"
+                  :disabled="macroSaving"
+                >
+              </template>
+              <input
+                v-else-if="action.type === 'set_clipboard'"
+                v-model="action.text"
+                class="text-input macro-field"
+                type="text"
+                placeholder="剪贴板文本"
+                :disabled="macroSaving"
+              >
+              <input
+                v-else-if="action.type === 'open_url'"
+                v-model="action.url"
+                class="text-input macro-field"
+                type="url"
+                placeholder="https://..."
+                :disabled="macroSaving"
+              >
+              <template v-else-if="action.type === 'run_command'">
+                <input
+                  v-model="action.command"
+                  class="text-input macro-field"
+                  type="text"
+                  placeholder="命令（可执行文件）"
+                  :disabled="macroSaving"
+                >
+                <textarea
+                  v-model="action.argsText"
+                  class="macro-textarea macro-field"
+                  placeholder="参数，每行一个"
+                  :disabled="macroSaving"
+                />
+              </template>
+            </div>
+
+            <p
+              v-if="macroDraft.actions.length === 0"
+              class="settings-hint"
+            >
+              至少添加一个动作。
+            </p>
+            <p class="settings-hint">
+              执行命令每次都会弹窗确认；取消后跳过该动作。
+            </p>
+
+            <p
+              v-if="macrosError"
+              class="settings-error"
+            >
+              {{ macrosError }}
+            </p>
+            <div class="macro-editor-footer">
+              <button
+                type="button"
+                class="settings-action"
+                :disabled="macroSaving"
+                @click="cancelMacroEdit"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                class="settings-action primary"
+                :disabled="macroSaving"
+                @click="saveMacro"
+              >
+                {{ macroSaving ? '保存中…' : '保存宏' }}
+              </button>
+            </div>
+          </div>
+
+          <p
+            v-if="!macroDraft && macrosError"
+            class="settings-error"
+          >
+            {{ macrosError }}
+          </p>
+        </section>
+
+        <section class="settings-section">
+          <h3 class="settings-section-title">
+            局域网共享
+          </h3>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="share-port"
+            >
+              端口
+            </label>
+            <input
+              id="share-port"
+              v-model="sharePort"
+              class="text-input"
+              type="number"
+              min="1024"
+              max="65535"
+              :disabled="savingShare"
+              @change="commitSharePort"
+              @blur="commitSharePort"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="share-ttl"
+            >
+              有效期（分钟）
+            </label>
+            <input
+              id="share-ttl"
+              v-model="shareTtl"
+              class="text-input"
+              type="number"
+              min="1"
+              max="1440"
+              :disabled="savingShare || settingsStore.settings.sharePermanent"
+              @change="commitShareTtl"
+              @blur="commitShareTtl"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="share-one-time"
+            >
+              仅可下载一次
+            </label>
+            <input
+              id="share-one-time"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.shareOneTime"
+              :disabled="savingShare"
+              @change="onShareOneTimeChange"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="share-permanent"
+            >
+              永久有效
+            </label>
+            <input
+              id="share-permanent"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.sharePermanent"
+              :disabled="savingShare"
+              @change="onSharePermanentChange"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="share-tunnel"
+            >
+              公网隧道
+            </label>
+            <input
+              id="share-tunnel"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.shareTunnelEnabled"
+              :disabled="savingShare"
+              @change="onShareTunnelChange"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="share-tunnel-url"
+            >
+              隧道地址
+            </label>
+            <input
+              id="share-tunnel-url"
+              v-model="shareTunnelUrl"
+              class="text-input"
+              type="url"
+              placeholder="仅保存，不发起连接"
+              :disabled="savingShare"
+              @change="commitShareTunnelUrl"
+              @blur="commitShareTunnelUrl"
+            >
+          </div>
+          <p
+            v-if="shareSettingsError"
+            class="settings-error"
+          >
+            {{ shareSettingsError }}
+          </p>
+          <p class="settings-hint">
+            {{
+              settingsStore.settings.shareTunnelEnabled
+                ? settingsStore.settings.shareTunnelUrl
+                  ? '公网隧道：未启用（P1 仅保存配置）'
+                  : '公网隧道：未配置'
+                : '仅局域网（未启用公网隧道）'
+            }}
+          </p>
+          <p class="settings-hint">
+            修改端口或有效期后，需要停止并重新开始分享才会生效。
+          </p>
+        </section>
+
+        <section class="settings-section">
+          <h3 class="settings-section-title">
+            使用习惯
+          </h3>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="habit-stats"
+            >
+              本地习惯统计
+            </label>
+            <input
+              id="habit-stats"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.habitStatsEnabled"
+              :disabled="savingHabitStats"
+              @change="onHabitStatsChange"
+            >
+          </div>
+          <p class="settings-hint">
+            只保存在本机 SQLite，不联网，最多保留 90 天。
+          </p>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="habit-hint"
+            >
+              使用习惯提示
+            </label>
+            <input
+              id="habit-hint"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.habitHintEnabled"
+              :disabled="savingHabitHint"
+              @change="onHabitHintChange"
+            >
+          </div>
+          <p class="settings-hint">
+            关闭后不再提示；每天最多一次，仅在窗口隐藏时提醒。
+          </p>
+
+          <template v-if="settingsStore.settings.habitStatsEnabled">
+            <div class="habit-summary">
+              <p
+                v-if="habitLoading"
+                class="settings-hint"
+              >
+                正在加载摘要…
+              </p>
+              <template v-else>
+                <div class="settings-row">
+                  <span class="settings-label">事件总数</span>
+                  <span class="habit-value">{{ habitSummary?.eventCount ?? 0 }}</span>
+                </div>
+                <div class="settings-row">
+                  <span class="settings-label">最常用功能</span>
+                  <span class="habit-value">{{ topFeatureLabel }}</span>
+                </div>
+                <div class="settings-row">
+                  <span class="settings-label">最常用时段</span>
+                  <span class="habit-value">{{ topHourLabel }}</span>
+                </div>
+                <div class="settings-row">
+                  <span class="settings-label">最常用另存为目录</span>
+                  <span
+                    class="habit-value"
+                    :title="habitSummary?.topExportDir ?? ''"
+                  >
+                    {{ habitSummary?.topExportDir || '暂无' }}
+                  </span>
+                </div>
+              </template>
+            </div>
+            <div class="settings-row habit-clear-row">
+              <template v-if="confirmingClearHabit">
+                <button
+                  type="button"
+                  class="settings-action danger"
+                  :disabled="clearingHabit"
+                  @click="confirmClearHabitStats"
+                >
+                  {{ clearingHabit ? '清空中…' : '删除' }}
+                </button>
+                <button
+                  type="button"
+                  class="settings-action"
+                  :disabled="clearingHabit"
+                  @click="confirmingClearHabit = false"
+                >
+                  取消
+                </button>
+              </template>
+              <button
+                v-else
+                type="button"
+                class="settings-action"
+                @click="confirmingClearHabit = true"
+              >
+                清空统计数据
+              </button>
+            </div>
+          </template>
+
+          <p
+            v-if="habitError"
+            class="settings-error"
+          >
+            {{ habitError }}
+          </p>
+        </section>
+
+        <section class="settings-section">
+          <h3 class="settings-section-title">
+            外观主题
+          </h3>
+          <div class="segmented">
+            <button
+              type="button"
+              class="segmented-btn"
+              :class="{
+                active: settingsStore.settings.theme === 'system',
+              }"
+              @click="selectTheme('system')"
+            >
+              跟随系统
+            </button>
+            <button
+              type="button"
+              class="segmented-btn"
+              :class="{ active: settingsStore.settings.theme === 'light' }"
+              @click="selectTheme('light')"
+            >
+              浅色
+            </button>
+            <button
+              type="button"
+              class="segmented-btn"
+              :class="{ active: settingsStore.settings.theme === 'dark' }"
+              @click="selectTheme('dark')"
+            >
+              深色
+            </button>
+          </div>
+          <p
+            v-if="themeError"
+            class="settings-error"
+          >
+            {{ themeError }}
+          </p>
+        </section>
+      </div>
+    </aside>
+  </Transition>
+</template>
+
+<style scoped>
+.habit-summary {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--divider);
+}
+
+.habit-value {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.habit-clear-row {
+  margin-top: 10px;
+  justify-content: flex-end;
+}
+
+.settings-action.danger {
+  border-color: rgb(196 106 106 / 45%);
+  color: #c46a6a;
+}
+
+.settings-action.danger:hover:not(:disabled) {
+  background: rgb(196 106 106 / 12%);
+  color: #c46a6a;
+}
+</style>

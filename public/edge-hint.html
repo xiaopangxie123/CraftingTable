@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CraftingTable 触发区提示</title>
+    <style>
+      html,
+      body {
+        background: transparent;
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+
+      /* 独立提示窗口只在拖拽时显示，窗口尺寸即真实触发区尺寸 */
+      .zone {
+        position: fixed;
+        inset: 0;
+        box-sizing: border-box;
+        border: 2px dashed rgba(120, 175, 255, 0.95);
+        border-radius: 8px 0 0 8px;
+        background: rgba(79, 140, 255, 0.18);
+        box-shadow: inset 0 0 14px rgba(79, 140, 255, 0.45);
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      class="zone"
+      aria-hidden="true"
+    ></div>
+  </body>
+</html>

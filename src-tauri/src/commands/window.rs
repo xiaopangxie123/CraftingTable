@@ -1,0 +1,965 @@
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use rusqlite::OptionalExtension;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{
+    AppHandle, DragDropEvent, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition,
+    State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+use crate::state::AppState;
+
+pub const MAIN_LABEL: &str = "main";
+pub const SENTINEL_LABEL: &str = "edge-sentinel";
+pub const EDGE_HINT_LABEL: &str = "edge-hint";
+pub const DOCK_MARGIN: f64 = 16.0;
+
+/// 边缘感应参数缺省值，读取设置失败时回退
+const DEFAULT_EDGE_WIDTH: i64 = 8;
+const DEFAULT_EDGE_DELAY_MS: i64 = 150;
+
+/// 右侧触发区位于屏幕垂直中间，高度取工作区的一半并限制在合理范围
+const EDGE_ZONE_MIN_HEIGHT: f64 = 280.0;
+const EDGE_ZONE_MAX_HEIGHT: f64 = 640.0;
+
+/// 计算右侧触发区的逻辑高度
+pub fn edge_zone_height(work_height: f64) -> f64 {
+    (work_height * 0.5).clamp(EDGE_ZONE_MIN_HEIGHT, EDGE_ZONE_MAX_HEIGHT)
+}
+
+/// 触发区在屏幕上的物理上下边界（top 含、bottom 不含）
+pub fn edge_zone_vertical(area_y: i32, area_height: u32, scale: f64) -> (i32, i32) {
+    let zone_height = edge_zone_height(area_height as f64 / scale) * scale;
+    let top = area_y + ((area_height as f64 - zone_height) / 2.0).round() as i32;
+    (top, top + zone_height.round() as i32)
+}
+
+const MAIN_WIDTH: f64 = 440.0;
+const MAIN_HEIGHT: f64 = 720.0;
+const DEFAULT_SHORTCUT: &str = "Alt+Space";
+const DOCK_DELAY_MS: u64 = 500;
+
+/// 取窗口所在显示器的工作区（物理像素）与缩放系数；失败时回退主显示器
+fn work_area(
+    window: &WebviewWindow,
+) -> Option<(PhysicalPosition<i32>, tauri::PhysicalSize<u32>, f64)> {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())?;
+    let area = monitor.work_area();
+    Some((area.position, area.size, monitor.scale_factor()))
+}
+
+/// 窗口物理尺寸，读取失败时按逻辑尺寸换算
+fn physical_window_size(window: &WebviewWindow, scale: f64) -> (u32, u32) {
+    match window.inner_size() {
+        Ok(size) => (size.width, size.height),
+        Err(_) => (
+            (MAIN_WIDTH * scale).round() as u32,
+            (MAIN_HEIGHT * scale).round() as u32,
+        ),
+    }
+}
+
+/// 停靠到工作区右侧，垂直居中，右边距 16 逻辑像素
+pub fn dock_main(window: &WebviewWindow) -> tauri::Result<()> {
+    let Some((origin, area, scale)) = work_area(window) else {
+        return Ok(());
+    };
+
+    let (width, height) = physical_window_size(window, scale);
+    let margin = (DOCK_MARGIN * scale).round() as i64;
+    let origin_x = origin.x as i64;
+    let origin_y = origin.y as i64;
+
+    let desired_x = origin_x + area.width as i64 - width as i64 - margin;
+    let desired_y = origin_y + (area.height as i64 - height as i64) / 2;
+    let max_x = origin_x + area.width as i64 - width as i64;
+    let max_y = origin_y + area.height as i64 - height as i64;
+
+    let x = desired_x.clamp(origin_x, max_x.max(origin_x));
+    let y = desired_y.clamp(origin_y, max_y.max(origin_y));
+
+    window.set_position(PhysicalPosition::new(x as i32, y as i32))
+}
+
+/// 无焦点显示窗口，避免抢占当前前台窗口的焦点
+#[cfg(windows)]
+pub fn show_no_activate(window: &WebviewWindow) -> tauri::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+    };
+
+    let hwnd = window.hwnd()?;
+    // SAFETY: hwnd 由 Tauri 窗口提供，调用期间窗口保持存活；
+    // ShowWindow/SetWindowPos 仅改变窗口可见性与 Z 序，不涉及内存所有权转移。
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn show_no_activate(window: &WebviewWindow) -> tauri::Result<()> {
+    window.show()
+}
+
+/// 让 Windows 11 对顶层窗口做圆角裁剪，避免亚克力背景在 CSS 圆角外露出直角。
+/// Windows 10 不支持该属性，调用失败时静默忽略。
+#[cfg(windows)]
+pub fn round_window_corners(window: &WebviewWindow) {
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_ROUND,
+    };
+
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let preference = DWMWCP_ROUND;
+    // SAFETY: hwnd 由 Tauri 窗口提供，属性值指针指向栈上有效数据。
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &preference as *const DWM_WINDOW_CORNER_PREFERENCE as *const _,
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        )
+    };
+    if let Err(err) = result {
+        log::warn!("设置窗口圆角失败（Windows 10 可忽略）：{err}");
+    }
+}
+
+#[cfg(not(windows))]
+pub fn round_window_corners(_window: &WebviewWindow) {}
+
+/// 隐藏主窗口并广播可见性变化
+pub fn hide_main_window_impl(app: &AppHandle) -> Result<(), String> {
+    app.state::<AppState>()
+        .preview_open
+        .store(false, Ordering::SeqCst);
+
+    let window = app
+        .get_webview_window(MAIN_LABEL)
+        .ok_or_else(|| "主窗口不存在".to_string())?;
+
+    log::info!(
+        "隐藏主窗口：visible_before={:?}",
+        window.is_visible().unwrap_or(false)
+    );
+
+    if let Err(err) = window.hide() {
+        log::error!("Tauri 隐藏窗口失败：{err}");
+    }
+
+    // 窗口使用 Win32 显示（SW_SHOWNOACTIVATE），Tauri 内部可见状态可能未同步；
+    // 这里再用 Win32 隐藏一次，确保按钮/Esc 始终生效。
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+        if let Ok(hwnd) = window.hwnd() {
+            // SAFETY: hwnd 由 Tauri 窗口提供；ShowWindow(SW_HIDE) 只改变可见性。
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+
+    log::info!(
+        "隐藏主窗口完成：visible_after={:?}",
+        window.is_visible().unwrap_or(false)
+    );
+
+    if let Err(err) = app.emit("main-visible", false) {
+        log::warn!("发送 main-visible 事件失败：{err}");
+    }
+    Ok(())
+}
+
+/// 读取主窗口真实可见性；Win32 显示后 Tauri 内部状态可能未同步
+pub fn main_window_is_visible(app: &AppHandle) -> bool {
+    let Some(window) = app.get_webview_window(MAIN_LABEL) else {
+        return false;
+    };
+
+    #[cfg(windows)]
+    {
+        if let Ok(hwnd) = window.hwnd() {
+            use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+            // SAFETY: 只读取系统窗口的可见状态，不涉及所有权。
+            return unsafe { IsWindowVisible(hwnd).as_bool() };
+        }
+    }
+
+    window.is_visible().unwrap_or(false)
+}
+
+/// 可见且未最小化时隐藏，否则停靠后无焦点显示
+pub fn toggle_main_window_impl(app: &AppHandle) -> Result<(), String> {
+    let window = app
+        .get_webview_window(MAIN_LABEL)
+        .ok_or_else(|| "主窗口不存在".to_string())?;
+
+    let visible = main_window_is_visible(app);
+    let minimized = window.is_minimized().unwrap_or(false);
+
+    if visible && !minimized {
+        return hide_main_window_impl(app);
+    }
+
+    dock_main(&window).map_err(|err| format!("停靠主窗口失败：{err}"))?;
+    show_no_activate(&window).map_err(|err| format!("显示主窗口失败：{err}"))?;
+    // 快捷键/托盘呼出视为完全打开，不随鼠标离开自动隐藏
+    app.state::<AppState>()
+        .preview_open
+        .store(false, Ordering::SeqCst);
+
+    if let Err(err) = app.emit("main-visible", true) {
+        log::warn!("发送 main-visible 事件失败：{err}");
+    }
+    Ok(())
+}
+
+fn set_drag_active(app: &AppHandle, active: bool) {
+    app.state::<AppState>()
+        .drag_active
+        .store(active, Ordering::SeqCst);
+}
+
+fn emit_drag_active(app: &AppHandle, active: bool) {
+    if let Err(err) = app.emit("drag-active", active) {
+        log::warn!("发送 drag-active 事件失败：{err}");
+    }
+}
+
+fn emit_files_dropped(app: &AppHandle, paths: &[std::path::PathBuf]) {
+    let files: Vec<String> = paths
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    if let Err(err) = app.emit("files-dropped", files) {
+        log::warn!("发送 files-dropped 事件失败：{err}");
+    }
+}
+
+/// 延迟复位停靠位；期间若再次进入拖拽则跳过
+fn schedule_dock_reset(app: AppHandle, delay_ms: u64) {
+    let spawned = std::thread::Builder::new()
+        .name("dock-reset".to_string())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            if app.state::<AppState>().drag_active.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some(window) = app.get_webview_window(MAIN_LABEL) {
+                if let Err(err) = dock_main(&window) {
+                    log::warn!("拖拽结束后停靠主窗口失败：{err}");
+                }
+            }
+        });
+
+    if let Err(err) = spawned {
+        log::warn!("启动停靠复位线程失败：{err}");
+    }
+}
+
+/// 主窗口拖拽事件：进入时吸顶居中，离开/放下后复位停靠
+pub fn register_main_window_events(app: &AppHandle, window: &WebviewWindow) {
+    let app_handle = app.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::DragDrop(drag_event) => match drag_event {
+            DragDropEvent::Enter { .. } => {
+                // 主窗口已经可见时不要移动窗口：移动会让光标脱离窗口，
+                // OLE 拖拽随即触发 Leave，导致文件永远放不下来。
+                // 吸顶居中只用于从边缘感应区呼出窗口的场景。
+                log::info!("主窗口拖入");
+                set_drag_active(&app_handle, true);
+                emit_drag_active(&app_handle, true);
+            }
+            DragDropEvent::Leave => {
+                set_drag_active(&app_handle, false);
+                emit_drag_active(&app_handle, false);
+                schedule_dock_reset(app_handle.clone(), DOCK_DELAY_MS);
+            }
+            DragDropEvent::Drop { paths, .. } => {
+                log::info!("主窗口放下文件：{:?}", paths);
+                set_drag_active(&app_handle, false);
+                emit_drag_active(&app_handle, false);
+                emit_files_dropped(&app_handle, paths);
+                // 拖放属于明确交互，固定窗口，避免鼠标移开后被预览逻辑隐藏
+                app_handle
+                    .state::<AppState>()
+                    .preview_open
+                    .store(false, Ordering::SeqCst);
+                schedule_dock_reset(app_handle.clone(), DOCK_DELAY_MS);
+            }
+            _ => {}
+        },
+        // 点击窗口内部会获得焦点，此时视为完全打开
+        WindowEvent::Focused(true) => {
+            app_handle
+                .state::<AppState>()
+                .preview_open
+                .store(false, Ordering::SeqCst);
+        }
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            request_quit(&app_handle);
+        }
+        _ => {}
+    });
+}
+
+/// 感应窗口拖拽事件：呼出主窗口并把文件列表交给前端
+pub fn register_sentinel_events(app: &AppHandle, sentinel: &WebviewWindow) {
+    let app_handle = app.clone();
+    sentinel.on_window_event(move |event| {
+        let WindowEvent::DragDrop(drag_event) = event else {
+            return;
+        };
+
+        match drag_event {
+            DragDropEvent::Enter { .. } => {
+                reveal_main(&app_handle);
+                set_drag_active(&app_handle, true);
+                emit_drag_active(&app_handle, true);
+            }
+            DragDropEvent::Drop { paths, .. } => {
+                reveal_main(&app_handle);
+                emit_files_dropped(&app_handle, paths);
+                set_drag_active(&app_handle, false);
+                emit_drag_active(&app_handle, false);
+                schedule_dock_reset(app_handle.clone(), DOCK_DELAY_MS);
+            }
+            _ => {}
+        }
+    });
+}
+
+fn reveal_main_with_mode(app: &AppHandle, preview: bool) {
+    let Some(window) = app.get_webview_window(MAIN_LABEL) else {
+        return;
+    };
+    if let Err(err) = dock_main(&window) {
+        log::warn!("停靠主窗口失败：{err}");
+    }
+    if let Err(err) = show_no_activate(&window) {
+        log::warn!("显示主窗口失败：{err}");
+        return;
+    }
+    app.state::<AppState>()
+        .preview_open
+        .store(preview, Ordering::SeqCst);
+    // 窗口显示后 WebView2 的子窗口才稳定存在，此时重新注册文件投放目标
+    crate::commands::dragdrop::install(app.clone());
+    if let Err(err) = app.emit("main-visible", true) {
+        log::warn!("发送 main-visible 事件失败：{err}");
+    }
+}
+
+/// 完全打开：快捷键、托盘或拖入文件时使用
+pub fn reveal_main(app: &AppHandle) {
+    reveal_main_with_mode(app, false);
+}
+
+/// 边缘悬停临时呼出：鼠标离开窗口后自动隐藏
+pub fn reveal_main_peek(app: &AppHandle) {
+    reveal_main_with_mode(app, true);
+}
+
+/// 点击窗口或托盘打开后固定窗口，不再随鼠标离开隐藏
+#[tauri::command]
+pub fn pin_main_window(app: AppHandle) {
+    app.state::<AppState>()
+        .preview_open
+        .store(false, Ordering::SeqCst);
+}
+
+fn open_view(app: &AppHandle, view: &str) {
+    reveal_main(app);
+    if let Err(err) = app.emit("open-view", view) {
+        log::warn!("发送 open-view 事件失败：{err}");
+    }
+}
+
+#[cfg(windows)]
+fn confirm_quit_with_temp_notes(count: usize) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONWARNING, MB_TOPMOST, MB_YESNO, IDYES,
+    };
+
+    let text = format!(
+        "还有 {count} 条临时便签未升华，关闭后将会丢失。\n\n仍要关闭 CraftingTable 吗？"
+    );
+    let title: Vec<u16> = "关闭 CraftingTable"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let message: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+
+    // SAFETY: 两个宽字符串在调用期间有效；MessageBoxW 不转移所有权。
+    let choice = unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(message.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONWARNING | MB_TOPMOST,
+        )
+    };
+    choice == IDYES
+}
+
+#[cfg(not(windows))]
+fn confirm_quit_with_temp_notes(_count: usize) -> bool {
+    true
+}
+
+/// 退出应用；有未升华临时便签时先弹窗确认
+pub fn request_quit(app: &AppHandle) {
+    let count = app
+        .state::<AppState>()
+        .temp_notes
+        .lock()
+        .map(|notes| notes.len())
+        .unwrap_or(0);
+
+    if count > 0 && !confirm_quit_with_temp_notes(count) {
+        log::info!("用户取消退出（仍有 {count} 条临时便签）");
+        return;
+    }
+
+    log::info!("CraftingTable 退出");
+    app.exit(0);
+}
+
+/// 创建系统托盘图标与右键菜单
+pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
+    let notes = MenuItem::with_id(app, "view-notes", "备忘", true, None::<&str>)?;
+    let files = MenuItem::with_id(app, "view-files", "文件", true, None::<&str>)?;
+    let clipboard = MenuItem::with_id(app, "view-clipboard", "剪贴板", true, None::<&str>)?;
+    let actions = MenuItem::with_id(app, "view-actions", "自定义功能", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "open-settings", "设置", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", "关闭 CraftingTable", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &notes,
+            &files,
+            &clipboard,
+            &actions,
+            &settings,
+            &separator,
+            &quit,
+        ],
+    )?;
+
+    let mut builder = TrayIconBuilder::with_id("main-tray")
+        .tooltip("CraftingTable")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "view-notes" => open_view(app, "notes"),
+            "view-files" => open_view(app, "files"),
+            "view-clipboard" => open_view(app, "clipboard"),
+            "view-actions" => open_view(app, "actions"),
+            "open-settings" => {
+                reveal_main(app);
+                if let Err(err) = app.emit("open-settings", ()) {
+                    log::warn!("发送 open-settings 事件失败：{err}");
+                }
+            }
+            "quit" => request_quit(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                reveal_main(tray.app_handle());
+            }
+        });
+
+    let icon = {
+        #[cfg(windows)]
+        {
+            tauri::image::Image::from_app_icon_resource(32)
+                .ok()
+                .or_else(|| app.default_window_icon().cloned())
+        }
+        #[cfg(not(windows))]
+        {
+            app.default_window_icon().cloned()
+        }
+    };
+    if let Some(icon) = icon {
+        builder = builder.icon(icon);
+    }
+
+    builder.build(app)?;
+    log::info!("系统托盘图标已创建");
+    Ok(())
+}
+
+/// 读取一个整数设置项，缺失或越界时回退默认值并记录告警
+fn read_edge_int_setting(
+    conn: &rusqlite::Connection,
+    key: &str,
+    default: i64,
+    min: i64,
+    max: i64,
+) -> i64 {
+    let stored = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional();
+
+    match stored {
+        Ok(Some(value)) => match value.parse::<i64>() {
+            Ok(number) if (min..=max).contains(&number) => number,
+            _ => {
+                log::warn!("设置项 {key} 的值无效（{value}），使用默认值 {default}");
+                default
+            }
+        },
+        Ok(None) => {
+            log::warn!("缺少设置项 {key}，使用默认值 {default}");
+            default
+        }
+        Err(err) => {
+            log::warn!("读取设置项 {key} 失败（{err}），使用默认值 {default}");
+            default
+        }
+    }
+}
+
+/// 从 settings 表载入边缘感应宽度与触发延迟到 AppState；读完立即释放数据库锁
+pub fn load_edge_settings(app: &AppHandle) {
+    let (width, delay) = {
+        let app_state = app.state::<AppState>();
+        let loaded = match app_state.db.lock() {
+            Ok(conn) => (
+                read_edge_int_setting(&conn, "edge_sense_width", DEFAULT_EDGE_WIDTH, 1, 64),
+                read_edge_int_setting(
+                    &conn,
+                    "edge_trigger_delay_ms",
+                    DEFAULT_EDGE_DELAY_MS,
+                    0,
+                    2000,
+                ),
+            ),
+            Err(_) => {
+                log::warn!("读取边缘感应设置失败：数据库连接锁不可用，使用默认值");
+                (DEFAULT_EDGE_WIDTH, DEFAULT_EDGE_DELAY_MS)
+            }
+        };
+        loaded
+    };
+
+    let app_state = app.state::<AppState>();
+    app_state.edge_sense_width.store(width, Ordering::SeqCst);
+    app_state
+        .edge_trigger_delay_ms
+        .store(delay, Ordering::SeqCst);
+    log::info!("边缘感应设置：宽度 {width}px，触发延迟 {delay}ms");
+}
+
+/// 按当前感应宽度与主显示器工作区重设感应窗口的位置和尺寸
+pub fn update_sentinel_geometry(app: &AppHandle) -> Result<(), String> {
+    let Some(sentinel) = app.get_webview_window(SENTINEL_LABEL) else {
+        return Ok(());
+    };
+
+    let monitor = sentinel
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .ok_or_else(|| "无法获取显示器信息".to_string())?;
+
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let width = app.state::<AppState>().edge_sense_width.load(Ordering::SeqCst) as f64;
+    let height = edge_zone_height(area.size.height as f64 / scale);
+    let x = area.position.x as f64 / scale + area.size.width as f64 / scale - width;
+    let y = area.position.y as f64 / scale + (area.size.height as f64 / scale - height) / 2.0;
+
+    sentinel
+        .set_position(LogicalPosition::new(x, y))
+        .map_err(|err| format!("设置感应窗口位置失败：{err}"))?;
+    sentinel
+        .set_size(LogicalSize::new(width, height))
+        .map_err(|err| format!("设置感应窗口尺寸失败：{err}"))?;
+
+    if let Some(hint) = app.get_webview_window(EDGE_HINT_LABEL) {
+        let _ = hint.set_position(LogicalPosition::new(x, y));
+        let _ = hint.set_size(LogicalSize::new(width, height));
+    }
+    Ok(())
+}
+
+/// 拖拽时显示/隐藏右侧触发区的虚线提示窗口
+pub fn set_edge_hint_visible(app: &AppHandle, visible: bool) {
+    let Some(hint) = app.get_webview_window(EDGE_HINT_LABEL) else {
+        return;
+    };
+    let result = if visible {
+        show_no_activate(&hint)
+    } else {
+        hide_window_now(&hint)
+    };
+    if let Err(err) = result {
+        log::warn!("切换边缘触发提示显示状态失败：{err}");
+    }
+}
+
+/// 提示窗口通过 Win32 显示，隐藏也走 Win32，避免 Tauri 内部可见状态不同步
+#[cfg(windows)]
+fn hide_window_now(window: &WebviewWindow) -> tauri::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+
+    let hwnd = window.hwnd()?;
+    // SAFETY: hwnd 由 Tauri 窗口提供，调用期间窗口保持存活。
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn hide_window_now(window: &WebviewWindow) -> tauri::Result<()> {
+    window.hide()
+}
+
+/// 创建位于主显示器右侧垂直中间的透明感应窗口，宽度取自设置
+pub fn create_sentinel(app: &AppHandle) -> Result<(), String> {
+    if app.get_webview_window(SENTINEL_LABEL).is_some() {
+        return Ok(());
+    }
+
+    let monitor = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| {
+            app.get_webview_window(MAIN_LABEL)
+                .and_then(|window| window.current_monitor().ok().flatten())
+        })
+        .ok_or_else(|| "无法获取显示器信息".to_string())?;
+
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let width = app.state::<AppState>().edge_sense_width.load(Ordering::SeqCst) as f64;
+    let height = edge_zone_height(area.size.height as f64 / scale);
+    let x = area.position.x as f64 / scale + area.size.width as f64 / scale - width;
+    let y = area.position.y as f64 / scale + (area.size.height as f64 / scale - height) / 2.0;
+
+    let sentinel =
+        WebviewWindowBuilder::new(app, SENTINEL_LABEL, WebviewUrl::App("sentinel.html".into()))
+            .position(x, y)
+            .inner_size(width, height)
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .focused(false)
+            .visible(true)
+            .shadow(false)
+            .resizable(false)
+            .build()
+            .map_err(|err| format!("创建边缘感应窗口失败：{err}"))?;
+
+    sentinel
+        .set_ignore_cursor_events(true)
+        .map_err(|err| format!("设置感应窗口鼠标穿透失败：{err}"))?;
+
+    register_sentinel_events(app, &sentinel);
+
+    // 独立虚线提示窗口：拖拽时由 Rust 直接显示，不依赖前端事件
+    if app.get_webview_window(EDGE_HINT_LABEL).is_none() {
+        let hint = WebviewWindowBuilder::new(
+            app,
+            EDGE_HINT_LABEL,
+            WebviewUrl::App("edge-hint.html".into()),
+        )
+        .position(x, y)
+        .inner_size(width, height)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .visible(false)
+        .shadow(false)
+        .resizable(false)
+        .build()
+        .map_err(|err| format!("创建边缘提示窗口失败：{err}"))?;
+        hint.set_ignore_cursor_events(true)
+            .map_err(|err| format!("设置边缘提示窗口鼠标穿透失败：{err}"))?;
+    }
+
+    Ok(())
+}
+
+/// 只支持 Ctrl/Alt/Shift/Super 修饰键，主键支持 A-Z、0-9、Space、F1-F12
+pub fn parse_shortcut(input: &str) -> Result<Shortcut, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("快捷键不能为空".to_string());
+    }
+
+    let mut modifiers = Modifiers::empty();
+    let mut main_key: Option<Code> = None;
+
+    for part in trimmed.split('+') {
+        let token = part.trim();
+        if token.is_empty() {
+            return Err(format!("快捷键格式无效：{input}"));
+        }
+
+        match token.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => modifiers |= Modifiers::CONTROL,
+            "alt" => modifiers |= Modifiers::ALT,
+            "shift" => modifiers |= Modifiers::SHIFT,
+            "super" | "win" | "meta" | "cmd" | "command" => modifiers |= Modifiers::META,
+            _ => {
+                if main_key.is_some() {
+                    return Err("快捷键只能包含一个主键".to_string());
+                }
+                main_key = Some(parse_main_key(token)?);
+            }
+        }
+    }
+
+    let main_key = main_key.ok_or_else(|| "快捷键缺少主键".to_string())?;
+    Ok(Shortcut::new(Some(modifiers), main_key))
+}
+
+fn parse_main_key(token: &str) -> Result<Code, String> {
+    let upper = token.to_ascii_uppercase();
+
+    if upper.len() == 1 {
+        let ch = upper.chars().next().unwrap_or_default();
+        if ch.is_ascii_alphabetic() {
+            return format!("Key{ch}")
+                .parse::<Code>()
+                .map_err(|_| format!("不支持的快捷键主键：{token}"));
+        }
+        if ch.is_ascii_digit() {
+            return format!("Digit{ch}")
+                .parse::<Code>()
+                .map_err(|_| format!("不支持的快捷键主键：{token}"));
+        }
+        return Err(format!("不支持的快捷键主键：{token}"));
+    }
+
+    if upper == "SPACE" {
+        return Ok(Code::Space);
+    }
+
+    if let Some(number) = upper.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()) {
+        if (1..=12).contains(&number) {
+            return upper
+                .parse::<Code>()
+                .map_err(|_| format!("不支持的快捷键主键：{token}"));
+        }
+    }
+
+    Err(format!("不支持的快捷键主键：{token}"))
+}
+
+fn register_shortcut(app: &AppHandle, shortcut: Shortcut) -> Result<(), String> {
+    app.global_shortcut()
+        .on_shortcut(shortcut, |app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                if let Err(err) = toggle_main_window_impl(app) {
+                    log::warn!("全局快捷键切换主窗口失败：{err}");
+                }
+            }
+        })
+        .map_err(|err| format!("注册快捷键失败：{err}"))
+}
+
+fn notify(app: &AppHandle, title: &str, body: &str) {
+    use tauri_plugin_notification::NotificationExt;
+
+    if let Err(err) = app.notification().builder().title(title).body(body).show() {
+        log::warn!("发送系统通知失败：{err}");
+    }
+}
+
+/// 启动时从 settings 读取快捷键并注册；失败仅通知 + 日志，不 panic
+pub fn register_shortcut_from_settings(app: &AppHandle) {
+    let stored = {
+        let app_state = app.state::<AppState>();
+        let value = match app_state.db.lock() {
+            Ok(conn) => conn
+                .query_row(
+                    "SELECT value FROM settings WHERE key = 'global_shortcut'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten(),
+            Err(_) => None,
+        };
+        value
+    };
+
+    let stored = stored.unwrap_or_else(|| DEFAULT_SHORTCUT.to_string());
+    let (registered, shortcut) = match parse_shortcut(&stored) {
+        Ok(shortcut) => (stored, shortcut),
+        Err(err) => {
+            log::warn!("全局快捷键配置无效（{stored}）：{err}，回退默认值");
+            match parse_shortcut(DEFAULT_SHORTCUT) {
+                Ok(shortcut) => (DEFAULT_SHORTCUT.to_string(), shortcut),
+                Err(err) => {
+                    log::error!("默认快捷键无法解析：{err}");
+                    return;
+                }
+            }
+        }
+    };
+
+    if let Err(err) = register_shortcut(app, shortcut) {
+        log::warn!("全局快捷键注册失败：{err}");
+        notify(
+            app,
+            "快捷键注册失败",
+            "全局快捷键可能被其他程序占用，请在设置中更换快捷键。",
+        );
+    } else {
+        log::info!("全局快捷键已注册：{registered}");
+    }
+}
+
+#[tauri::command]
+pub fn toggle_main_window(app: AppHandle) -> Result<(), String> {
+    toggle_main_window_impl(&app)
+}
+
+#[tauri::command]
+pub fn hide_main_window(app: AppHandle) -> Result<(), String> {
+    hide_main_window_impl(&app)
+}
+
+/// 查找与给定组合冲突的宏名称，避免主快捷键抢占宏快捷键
+fn macro_shortcut_conflict(state: &State<AppState>, shortcut: &Shortcut) -> Option<String> {
+    let conn = state.db.lock().ok()?;
+    let mut stmt = conn.prepare("SELECT name, shortcut FROM macros").ok()?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .ok()?;
+    for (name, value) in rows.flatten() {
+        if let Ok(existing) = parse_shortcut(&value) {
+            if existing == *shortcut {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+/// 校验并切换全局快捷键；新快捷键注册失败时恢复旧快捷键
+#[tauri::command]
+pub fn update_shortcut(
+    new_shortcut: String,
+    app: AppHandle,
+    state: State<AppState>,
+) -> Result<(), String> {
+    let new_value = new_shortcut.trim().to_string();
+    let new_shortcut = parse_shortcut(&new_value)?;
+
+    if let Some(name) = macro_shortcut_conflict(&state, &new_shortcut) {
+        notify(
+            &app,
+            "快捷键冲突",
+            &format!("该快捷键已被宏「{name}」使用，请更换组合。"),
+        );
+        return Err(format!("该快捷键与宏「{name}」冲突"));
+    }
+
+    let old_value = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "数据库连接锁不可用".to_string())?;
+        conn.query_row(
+            "SELECT value FROM settings WHERE key = 'global_shortcut'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|err| format!("读取当前快捷键失败：{err}"))?
+        .unwrap_or_else(|| DEFAULT_SHORTCUT.to_string())
+    };
+
+    let fallback = parse_shortcut(&old_value)
+        .or_else(|_| parse_shortcut(DEFAULT_SHORTCUT))
+        .map_err(|err| format!("当前快捷键无效且无法回退：{err}"))?;
+
+    app.global_shortcut()
+        .unregister_all()
+        .map_err(|err| format!("注销旧快捷键失败：{err}"))?;
+
+    if let Err(err) = register_shortcut(&app, new_shortcut) {
+        match register_shortcut(&app, fallback) {
+            Ok(()) => {
+                log::warn!("新快捷键 {new_value} 注册失败，已恢复旧快捷键 {old_value}：{err}")
+            }
+            Err(restore_err) => {
+                log::error!("新快捷键注册失败（{err}），且旧快捷键恢复失败：{restore_err}");
+            }
+        }
+        // 旧主快捷键已恢复，重新注册宏快捷键
+        crate::commands::macros::register_enabled_macros(&app);
+        notify(
+            &app,
+            "快捷键被占用",
+            "已保留原快捷键，请在设置中更换其他组合。",
+        );
+        log::warn!("更新快捷键失败：{err}");
+        return Err(format!("新快捷键注册失败：{err}"));
+    }
+
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "数据库连接锁不可用".to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('global_shortcut', ?1)",
+            rusqlite::params![new_value],
+        )
+        .map_err(|err| format!("保存快捷键失败：{err}"))?;
+    }
+
+    // unregister_all 同时移除了宏快捷键，这里重新注册
+    crate::commands::macros::register_enabled_macros(&app);
+    log::info!("全局快捷键已更新：{new_value}");
+    Ok(())
+}
