@@ -56,20 +56,26 @@ CraftingTable 的定位是：**防打断、免复制、无缝衔接跨软件操�
 
 如果只是想留一份文件，而不想改变便签状态，使用「另存为」导出 `.md` 即可。
 
-## 2. 安装与启动
+## 2. 运行与启动
 
 ### 2.1 系统要求
 
 - Windows 10 1809+ 或 Windows 11；
 - WebView2 Runtime（Windows 11 自带；Windows 10 如缺失需安装）。
 
-### 2.2 安装
+### 2.2 运行
 
-运行发布包中的安装程序，按提示完成安装。首次启动后，应用会常驻系统托盘，并在屏幕右侧显示面板。
+CraftingTable 1.0.0 提供 Windows x64 便携版，无需安装：
+
+1. 下载并解压 `CraftingTable_1.0.0_x64_portable.zip`，或直接使用 `CraftingTable_1.0.0_x64.exe`；
+2. 双击 `CraftingTable.exe` 启动；
+3. 程序可放在任意目录；首次启动后会常驻系统托盘，并在屏幕右侧显示面板。
+
+> 当前可执行文件未做代码签名，Windows 可能提示未知发布者。确认文件来源后，可选择「更多信息 → 仍要运行」。
 
 ### 2.3 启动与退出
 
-- 双击桌面/开始菜单图标启动；
+- 双击 `CraftingTable.exe` 启动；
 - 关闭主窗口不等于退出：应用会留在托盘继续工作；
 - 通过托盘右键菜单「关闭 CraftingTable」退出；若还有未升华的临时便签，会先弹出确认。
 
@@ -431,7 +437,7 @@ npm run dev         # 仅启动 Vite 前端
 npm run build       # vue-tsc 类型检查 + 生产构建
 npm run lint        # ESLint
 npm run tauri dev   # 启动完整桌面应用（开发）
-npm run tauri build # 构建安装包
+npm run tauri build # 构建发布产物
 ```
 
 ### 13.4 静态检查
