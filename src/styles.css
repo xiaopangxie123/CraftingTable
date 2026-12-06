@@ -522,7 +522,7 @@ button {
 }
 
 .settings-hint {
-  margin: 0;
+  margin: 6px 0 0;
   color: var(--text-muted);
   font-size: 12px;
   line-height: 1.6;
@@ -533,7 +533,8 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 30px;
+  /* 文字行不再被 30px 行高垂直居中，避免与上方标题的间距比带框控件更大 */
+  min-height: 18px;
 }
 
 .settings-row + .settings-row {
