@@ -207,7 +207,7 @@
           <div class="name">CraftingTable</div>
           <div class="sub" data-i18n="subtitle">临时工作台</div>
         </div>
-        <div class="badge">v1.0</div>
+        <div id="version-badge" class="badge">v1.1.1</div>
       </header>
 
       <div class="items">
@@ -383,6 +383,15 @@
           quit: 'Quit CraftingTable',
         },
       }
+
+      // Rust 在窗口创建时注入版本号；未注入时保留静态兜底
+      ;(function () {
+        var badge = document.getElementById('version-badge')
+        var version = window.__CRAFTINGTABLE_VERSION__
+        if (badge && typeof version === 'string' && version) {
+          badge.textContent = 'v' + version
+        }
+      })()
 
       window.applyLanguage = function (language) {
         var messages = MESSAGES[language] || MESSAGES['zh-CN']

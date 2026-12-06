@@ -679,11 +679,16 @@ pub fn create_tray_menu_window(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
+    // 版本号由 Rust 注入，避免菜单中的版本号与安装包版本脱节
+    let version = app.package_info().version.to_string();
+    let version_script = format!("window.__CRAFTINGTABLE_VERSION__ = {version:?};");
+
     let menu = WebviewWindowBuilder::new(
         app,
         TRAY_MENU_LABEL,
         WebviewUrl::App("tray-menu.html".into()),
     )
+    .initialization_script(&version_script)
     .inner_size(TRAY_MENU_WIDTH, TRAY_MENU_HEIGHT)
     .decorations(false)
     // 不做透明窗口：实底绘制可避免 WebView2 灰色底透出
