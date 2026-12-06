@@ -673,6 +673,83 @@ pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// 关机/注销被取消后重建主窗口。
+///
+/// 系统结束会话时会中断 WebView2 的渲染表面，仅重新应用亚克力无法恢复界面；
+/// 与托盘菜单一致，丢弃旧的 WebView2 实例并重新创建窗口。
+///
+/// 销毁与重建分两步执行：`destroy` 只是向事件循环投递消息，需要留出处理时间。
+pub fn destroy_main_and_tray_menu(app: &AppHandle) {
+    if let Some(main) = app.get_webview_window(MAIN_LABEL) {
+        if let Err(err) = main.destroy() {
+            log::warn!("销毁主窗口失败：{err}");
+        }
+    }
+    if let Some(menu) = app.get_webview_window(TRAY_MENU_LABEL) {
+        if let Err(err) = menu.destroy() {
+            log::warn!("销毁托盘菜单窗口失败：{err}");
+        }
+    }
+}
+
+/// 重建被会话结束破坏的主窗口 WebView2，并按原可见状态恢复显示。
+pub fn rebuild_main_window(app: &AppHandle, was_visible: bool) -> Result<(), String> {
+    let main = WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::App("index.html".into()))
+        .title("CraftingTable")
+        .inner_size(MAIN_WIDTH, MAIN_HEIGHT)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .visible(false)
+        .shadow(false)
+        .general_autofill_enabled(false)
+        .build()
+        .map_err(|err| format!("重建主窗口失败：{err}"))?;
+
+    if let Err(err) = window_vibrancy::apply_acrylic(&main, None) {
+        log::warn!("重建主窗口后应用亚克力失败：{err}");
+    }
+    round_window_corners(&main);
+    if let Err(err) = update_main_window_layout(app) {
+        log::warn!("重建主窗口后布局失败：{err}");
+    }
+    register_main_window_events(app, &main);
+    // 新窗口拥有新的 HWND，需要重新挂上关机保护
+    crate::commands::shutdown::install_shutdown_guard(app);
+
+    if was_visible {
+        if let Err(err) = dock_main(&main) {
+            log::warn!("重建主窗口后停靠失败：{err}");
+        }
+        if let Err(err) = show_no_activate(&main) {
+            log::warn!("重建主窗口后显示失败：{err}");
+        }
+        if let Err(err) = app.emit("main-visible", true) {
+            log::warn!("重建主窗口后发送 main-visible 失败：{err}");
+        }
+    }
+
+    // WebView2 子窗口可能晚于窗口创建，延迟补注册拖放目标与自动填充设置
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(800));
+        super::dragdrop::install(handle.clone());
+        let main_handle = handle.clone();
+        if let Err(err) = handle.run_on_main_thread(move || {
+            if let Some(main) = main_handle.get_webview_window(MAIN_LABEL) {
+                disable_webview_autofill(&main);
+            }
+        }) {
+            log::warn!("重建主窗口后安排自动填充设置失败：{err}");
+        }
+    });
+
+    Ok(())
+}
+
 /// 创建托盘右键菜单窗口：无边框、置顶、实底，启动时隐藏
 pub fn create_tray_menu_window(app: &AppHandle) -> Result<(), String> {
     if app.get_webview_window(TRAY_MENU_LABEL).is_some() {

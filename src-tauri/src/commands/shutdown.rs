@@ -4,7 +4,7 @@ use tauri::AppHandle;
 #[cfg(windows)]
 pub fn install_shutdown_guard(app: &AppHandle) {
     use tauri::Manager;
-    use windows::Win32::UI::Shell::SetWindowSubclass;
+    use windows::Win32::UI::Shell::{RemoveWindowSubclass, SetWindowSubclass};
 
     let Some(window) = app.get_webview_window(crate::commands::window::MAIN_LABEL) else {
         log::warn!("未找到主窗口，跳过关机保护安装");
@@ -15,14 +15,16 @@ pub fn install_shutdown_guard(app: &AppHandle) {
         return;
     };
 
-    if APP_HANDLE.set(app.clone()).is_err() {
-        log::warn!("关机保护已安装，跳过重复注册");
-        return;
-    }
+    // 首次安装时记录 AppHandle；重建主窗口后保留已有句柄即可
+    let _ = APP_HANDLE.set(app.clone());
 
     // SAFETY: hwnd 由 Tauri 主窗口提供且窗口存活期间保持不变；
     // 回调只读取全局 AppHandle，不转移任何所有权。
-    let installed = unsafe { SetWindowSubclass(hwnd, Some(shutdown_proc), SUBCLASS_ID, 0) };
+    let installed = unsafe {
+        // 重建窗口后 HWND 已变化，先移除可能残留的同 ID 子类再挂载
+        let _ = RemoveWindowSubclass(hwnd, Some(shutdown_proc), SUBCLASS_ID);
+        SetWindowSubclass(hwnd, Some(shutdown_proc), SUBCLASS_ID, 0)
+    };
     if installed.as_bool() {
         log::info!("已安装关机/注销保护");
     } else {
@@ -171,6 +173,7 @@ fn deny_shutdown(app: &AppHandle) -> windows::Win32::Foundation::LRESULT {
 
 /// 系统在关机尝试期间可能移除 DWM 亚克力并中断 WebView2 表面，
 /// 取消关机后延迟恢复主窗口背景，并重建托盘菜单窗口。
+/// 取消关机后重建被会话结束破坏的主窗口与托盘菜单 WebView2。
 #[cfg(windows)]
 fn schedule_post_shutdown_recovery(app: &AppHandle) {
     if RECOVERY_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -182,68 +185,31 @@ fn schedule_post_shutdown_recovery(app: &AppHandle) {
         // 等系统结束本次 WM_ENDSESSION 流程，避免在会话结束过程中操作窗口
         std::thread::sleep(std::time::Duration::from_millis(800));
 
-        let main_handle = app.clone();
-        if let Err(err) = app.run_on_main_thread(move || restore_main_window(&main_handle)) {
-            log::warn!("安排主窗口恢复失败：{err}");
+        // 先记录可见状态，再销毁旧 WebView2
+        let was_visible = crate::commands::window::main_window_is_visible(&app);
+        let destroy_handle = app.clone();
+        if let Err(err) = app.run_on_main_thread(move || {
+            crate::commands::window::destroy_main_and_tray_menu(&destroy_handle);
+        }) {
+            log::warn!("安排销毁旧窗口失败：{err}");
         }
 
-        // 给销毁托盘菜单窗口留出时间，再创建新的 WebView2 实例
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let menu_handle = app.clone();
+        // destroy 只是投递到事件循环，留出处理时间后再创建新的 WebView2 实例
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        let rebuild_handle = app.clone();
         if let Err(err) = app.run_on_main_thread(move || {
-            if let Err(err) = crate::commands::window::create_tray_menu_window(&menu_handle) {
+            if let Err(err) = crate::commands::window::rebuild_main_window(&rebuild_handle, was_visible) {
+                log::warn!("重建主窗口失败：{err}");
+            }
+            if let Err(err) = crate::commands::window::create_tray_menu_window(&rebuild_handle) {
                 log::warn!("重建托盘菜单窗口失败：{err}");
             }
         }) {
-            log::warn!("安排托盘菜单重建失败：{err}");
+            log::warn!("安排窗口重建失败：{err}");
         }
 
         RECOVERY_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
     });
-}
-
-#[cfg(windows)]
-fn restore_main_window(app: &AppHandle) {
-    use tauri::Manager;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    };
-
-    // 重新应用亚克力；DWM 在会话结束时可能已移除窗口背景
-    if let Some(main) = app.get_webview_window(crate::commands::window::MAIN_LABEL) {
-        // 可见窗口做一次隐藏/显示，促使 WebView2 重建合成表面
-        if main.is_visible().unwrap_or(false) {
-            let _ = main.hide();
-            if let Err(err) = crate::commands::window::show_no_activate(&main) {
-                log::warn!("恢复主窗口显示失败：{err}");
-            }
-        }
-        if let Err(err) = window_vibrancy::apply_acrylic(&main, None) {
-            log::warn!("恢复主窗口亚克力背景失败：{err}");
-        }
-        crate::commands::window::round_window_corners(&main);
-        if let Ok(hwnd) = main.hwnd() {
-            // SAFETY: hwnd 来自存活的主窗口，仅通知 DWM 重新计算窗口背景。
-            unsafe {
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                );
-            }
-        }
-    }
-
-    // 旧的菜单 WebView2 在会话结束后可能无法再渲染，销毁后重建
-    if let Some(menu) = app.get_webview_window(crate::commands::window::TRAY_MENU_LABEL) {
-        if let Err(err) = menu.destroy() {
-            log::warn!("销毁托盘菜单窗口失败：{err}");
-        }
-    }
 }
 
 #[cfg(windows)]
