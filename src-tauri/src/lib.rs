@@ -196,6 +196,7 @@ pub fn run() {
             commands::macros::set_macro_enabled,
             commands::macros::run_macro,
             commands::share::start_share,
+            commands::share::stop_share_file,
             commands::share::stop_share,
             commands::share::get_share_status,
             commands::quick_actions::list_quick_actions,

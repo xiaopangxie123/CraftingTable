@@ -169,6 +169,7 @@ CraftingTable 1.0.0 提供 Windows x64 便携版，无需安装：
 - 选中文件后启动本机 HTTP 服务，默认监听 `0.0.0.0:8787`。
 - 支持批量分享和单文件分享；每个文件拥有独立下载链接。
 - 单文件分享时可单独设置有效期：1–1440 分钟或永久，不影响同会话其他文件。
+- 可在分享面板中单独停止某个文件；文件列表与顶部按钮会标记当前正在分享的文件。
 - 批量分享使用设置中的默认有效期；已有分享会话时继续分享新文件，会追加到同一会话，旧文件链接保持有效。
 - 可配置「仅可下载一次」和「永久有效」：
   - 开启「仅可下载一次」时，每个文件 token 首次下载后失效；
@@ -410,7 +411,7 @@ CraftingTable/
 | autostart | `set_auto_start` |
 | clipboard | `list_clipboard`、`copy_clipboard`、`clear_clipboard` |
 | macros | `list_macros`、`create_macro`、`update_macro`、`delete_macro`、`set_macro_enabled`、`run_macro` |
-| share | `start_share`、`stop_share`、`get_share_status` |
+| share | `start_share`、`stop_share_file`、`stop_share`、`get_share_status` |
 | quick_actions | `list_quick_actions`、`create_quick_action`、`update_quick_action`、`delete_quick_action`、`run_quick_action` |
 | habit | `record_habit_view`、`get_habit_summary`、`clear_habit_stats` |
 | window | `toggle_main_window`、`hide_main_window`、`pin_main_window`、`update_shortcut` |

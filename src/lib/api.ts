@@ -205,6 +205,10 @@ export function startShare(fileIds: number[], ttlMinutes?: number): Promise<Shar
   })
 }
 
+export function stopShareFile(fileId: number): Promise<ShareInfo | null> {
+  return invokeCommand<ShareInfo | null>('stop_share_file', { fileId })
+}
+
 export function stopShare(): Promise<void> {
   return invokeCommand<void>('stop_share')
 }

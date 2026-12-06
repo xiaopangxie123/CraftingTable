@@ -17,6 +17,7 @@ import {
   prepareCut,
   startShare,
   stopShare,
+  stopShareFile,
   undoLast,
 } from '../../lib/api'
 import type { AiFileGrouping, ShareInfo, TempFile } from '../../lib/types'
@@ -74,11 +75,28 @@ const shareDurationFile = ref<TempFile | null>(null)
 const shareMinutes = ref(30)
 const sharePermanent = ref(false)
 const shareDurationError = ref('')
+const shareStoppingId = ref<number | null>(null)
 
 const totalSize = computed(() =>
   files.value.reduce((sum, file) => sum + file.size, 0),
 )
 const hasFiles = computed(() => files.value.length > 0)
+
+/// 当前仍在有效分享中的文件；已过期文件不计入
+const sharedFileIds = computed(() => {
+  const ids = new Set<number>()
+  for (const file of shareInfo.value?.files ?? []) {
+    if (!isShareFileExpired(file.expiresAt)) {
+      ids.add(file.id)
+    }
+  }
+  return ids
+})
+const sharedFileCount = computed(() => sharedFileIds.value.size)
+
+function isFileSharing(file: TempFile): boolean {
+  return sharedFileIds.value.has(file.id)
+}
 
 /// 分组视图数据；未启用分组时退化为单个「全部文件」分组
 const displayGroups = computed(() => {
@@ -351,6 +369,11 @@ function shareSingle(file: TempFile) {
   if (file.isDir || shareLoading.value) {
     return
   }
+  if (isFileSharing(file)) {
+    shareError.value = ''
+    shareOpen.value = true
+    return
+  }
   shareDurationFile.value = file
   shareMinutes.value = settingsStore.settings.shareTtlMinutes || 30
   sharePermanent.value = settingsStore.settings.sharePermanent
@@ -425,6 +448,26 @@ async function stopShareAction() {
   } catch (error) {
     shareError.value = error instanceof Error ? error.message : String(error)
     console.warn('[files] 停止分享失败', error)
+  }
+}
+
+async function stopSingleShare(fileId: number) {
+  if (shareStoppingId.value !== null) {
+    return
+  }
+  shareStoppingId.value = fileId
+  shareError.value = ''
+  try {
+    const info = await stopShareFile(fileId)
+    shareInfo.value = info
+    if (!info) {
+      shareOpen.value = false
+    }
+  } catch (error) {
+    shareError.value = error instanceof Error ? error.message : String(error)
+    console.warn('[files] 停止单文件分享失败', error)
+  } finally {
+    shareStoppingId.value = null
   }
 }
 
@@ -644,11 +687,12 @@ onUnmounted(() => {
           v-if="checkedIds.length > 0 || shareInfo"
           type="button"
           class="share-btn"
+          :class="{ active: shareInfo && sharedFileCount > 0 }"
           :disabled="busy"
           title="通过局域网分享选中的文件（下载次数与有效期可在设置中配置）"
           @click="openShare"
         >
-          {{ shareInfo ? '分享中' : '分享所选' }}
+          {{ shareInfo && sharedFileCount > 0 ? `分享中 · ${sharedFileCount} 个` : '分享所选' }}
         </button>
         <button
           v-if="aiEnabled"
@@ -802,12 +846,18 @@ onUnmounted(() => {
             {{ file.isDir ? '文件夹' : '文件' }} · {{ formatSize(file.size) }}
           </span>
         </span>
+        <span
+          v-if="isFileSharing(file)"
+          class="file-sharing"
+          title="正在通过局域网分享"
+        >分享中</span>
         <span class="file-time">{{ formatCreatedAt(file.createdAt) }}</span>
         <button
           v-if="!file.isDir"
           type="button"
           class="file-share"
-          title="单独分享此文件"
+          :class="{ sharing: isFileSharing(file) }"
+          :title="isFileSharing(file) ? '正在分享，点击管理' : '单独分享此文件'"
           :disabled="shareLoading"
           @pointerdown.stop
           @click.stop="shareSingle(file)"
@@ -1104,8 +1154,19 @@ onUnmounted(() => {
               >
                 {{ copiedShareUrl === file.url ? '已复制' : '复制链接' }}
               </button>
+              <button
+                type="button"
+                class="share-stop"
+                :disabled="shareStoppingId !== null"
+                @click="stopSingleShare(file.id)"
+              >
+                {{ shareStoppingId === file.id ? '停止中…' : '停止' }}
+              </button>
             </div>
           </div>
+          <p class="clear-hint">
+            停止单个文件后，该文件链接立即失效，其他文件不受影响。
+          </p>
           <p class="clear-hint">
             {{ shareInfo.oneTime ? '每个链接仅能下载一次' : '链接在有效期内可重复下载' }}；文件只在本机与局域网内传输。
           </p>
@@ -1283,6 +1344,13 @@ onUnmounted(() => {
 .share-btn:hover:not(:disabled) {
   background: var(--surface-hover);
   color: var(--text-primary);
+}
+
+.share-btn.active {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
 }
 
 .share-btn:disabled {
@@ -1501,6 +1569,24 @@ onUnmounted(() => {
   opacity: 0.35;
 }
 
+.file-share.sharing {
+  background: var(--accent-soft);
+  color: var(--accent);
+  opacity: 1;
+}
+
+.file-sharing {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 17px;
+  white-space: nowrap;
+}
+
 .files-empty {
   display: flex;
   flex: 1;
@@ -1694,6 +1780,28 @@ onUnmounted(() => {
   color: #c46a6a;
   font-size: 11.5px;
   line-height: 1.6;
+}
+
+.share-stop {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.share-stop:hover:not(:disabled) {
+  background: rgba(185, 85, 85, 0.14);
+  color: #d98b8b;
+}
+
+.share-stop:disabled {
+  cursor: default;
+  opacity: 0.4;
 }
 
 .plain-btn,

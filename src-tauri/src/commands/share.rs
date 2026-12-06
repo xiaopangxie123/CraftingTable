@@ -518,6 +518,49 @@ pub async fn start_share(
     })
 }
 
+/// 停止分享单个文件；其他文件链接保持有效。返回更新后的会话，全部停止时返回 None
+#[tauri::command]
+pub fn stop_share_file(
+    file_id: i64,
+    app: AppHandle,
+) -> Result<Option<ShareInfo>, String> {
+    let remaining = {
+        let mut guard = lock_state();
+        let Some(running) = guard.as_mut() else {
+            return Ok(None);
+        };
+        let mut files = running
+            .files
+            .lock()
+            .map_err(|_| "分享文件锁不可用".to_string())?;
+        files.retain(|entry| entry.id != file_id);
+        if files.is_empty() {
+            None
+        } else {
+            running.expires_at = session_expiry(&files);
+            Some(ShareInfo {
+                active: true,
+                url: running.url.clone(),
+                expires_at: running.expires_at,
+                one_time: running.one_time,
+                files: files
+                    .iter()
+                    .map(|entry| file_link(&running.url, &running.session_token, entry))
+                    .collect(),
+            })
+        }
+    };
+
+    if remaining.is_none() {
+        stop_running_share();
+    }
+    if let Err(err) = app.emit("share-updated", ()) {
+        log::warn!("发送 share-updated 事件失败：{err}");
+    }
+    log::info!("已停止分享文件 id={file_id}");
+    Ok(remaining)
+}
+
 #[tauri::command]
 pub fn stop_share(app: AppHandle) -> Result<(), String> {
     stop_running_share();
