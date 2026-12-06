@@ -438,7 +438,10 @@ npm run build       # vue-tsc 类型检查 + 生产构建
 npm run lint        # ESLint
 npm run tauri dev   # 启动完整桌面应用（开发）
 npm run tauri build # 构建发布产物
+npx tauri build --no-bundle # 只编译可执行文件，跳过安装包
 ```
+
+> 发布构建必须使用 `npm run tauri build` 或 `npx tauri build --no-bundle`。不要直接执行 `cargo build --release`：缺少 `tauri/custom-protocol` 时会生成加载 `http://localhost:1420` 的开发态二进制，脱离 Vite 后主界面会显示连接被拒绝。
 
 ### 13.4 静态检查
 
