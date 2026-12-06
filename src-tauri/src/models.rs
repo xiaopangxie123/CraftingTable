@@ -54,6 +54,8 @@ pub struct ClipItem {
 pub struct Settings {
     pub global_shortcut: String,
     pub theme: String,
+    /// 主题强调色，格式 #RRGGBB
+    pub accent_color: String,
     /// 是否随 Windows 登录自动启动
     pub auto_start: bool,
     pub clipboard_limit: i64,
@@ -99,6 +101,7 @@ impl Default for Settings {
         Self {
             global_shortcut: "Alt+Space".to_string(),
             theme: "system".to_string(),
+            accent_color: "#6c5ce7".to_string(),
             auto_start: false,
             clipboard_limit: 100,
             clipboard_auto_paste: false,

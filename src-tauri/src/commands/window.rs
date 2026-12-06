@@ -125,6 +125,41 @@ pub fn dock_main(window: &WebviewWindow) -> tauri::Result<()> {
     window.set_position(PhysicalPosition::new(x as i32, y as i32))
 }
 
+/// 读取当前主题色，用于初始化触发区提示窗口
+fn current_accent_color(app: &AppHandle) -> String {
+    let fallback = "#6c5ce7".to_string();
+    let state = app.state::<AppState>();
+    let Ok(conn) = state.db.lock() else {
+        return fallback;
+    };
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = 'accent_color'",
+        [],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+    .filter(|value| {
+        value.len() == 7
+            && value.starts_with('#')
+            && value[1..].chars().all(|ch| ch.is_ascii_hexdigit())
+    })
+    .unwrap_or(fallback)
+}
+
+/// 更新触发区提示窗口的虚线颜色
+pub fn set_edge_hint_accent(app: &AppHandle, color: &str) {
+    let Some(hint) = app.get_webview_window(EDGE_HINT_LABEL) else {
+        return;
+    };
+    let script = format!(
+        "document.documentElement.style.setProperty('--hint-accent', '{}')",
+        color
+    );
+    if let Err(err) = hint.eval(&script) {
+        log::warn!("更新触发区提示颜色失败：{err}");
+    }
+}
+
 /// 按界面缩放设置调整主窗口尺寸，并保持右侧停靠
 pub fn update_main_window_layout(app: &AppHandle) -> Result<(), String> {
     let Some(window) = app.get_webview_window(MAIN_LABEL) else {
@@ -729,6 +764,8 @@ pub fn set_edge_hint_visible(app: &AppHandle, visible: bool) {
         return;
     };
     let result = if visible {
+        // 显示前同步一次主题色，避免提示窗口沿用启动时的旧颜色
+        set_edge_hint_accent(app, &current_accent_color(app));
         show_no_activate(&hint)
     } else {
         hide_window_now(&hint)

@@ -4,7 +4,9 @@
 
   --accent: #6c5ce7;
   --accent-strong: #5a4bd4;
+  --accent-strong: color-mix(in srgb, var(--accent) 84%, #000000 16%);
   --accent-soft: rgba(108, 92, 231, 0.12);
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
 
   --shell-bg: rgba(255, 255, 255, 0.72);
   --shell-border: rgba(18, 18, 32, 0.1);
@@ -13,6 +15,7 @@
   --surface: rgba(18, 18, 32, 0.04);
   --surface-hover: rgba(18, 18, 32, 0.07);
   --surface-active: rgba(108, 92, 231, 0.14);
+  --surface-active: color-mix(in srgb, var(--accent) 14%, transparent);
 
   --text-primary: #1c1c28;
   --text-secondary: #5f5f78;
@@ -34,7 +37,9 @@ html[data-theme='dark'] {
 
   --accent: #6c5ce7;
   --accent-strong: #7d6ff0;
+  --accent-strong: color-mix(in srgb, var(--accent) 80%, #ffffff 20%);
   --accent-soft: rgba(108, 92, 231, 0.24);
+  --accent-soft: color-mix(in srgb, var(--accent) 24%, transparent);
 
   --shell-bg: rgba(24, 24, 28, 0.72);
   --shell-border: rgba(255, 255, 255, 0.12);
@@ -43,6 +48,7 @@ html[data-theme='dark'] {
   --surface: rgba(255, 255, 255, 0.06);
   --surface-hover: rgba(255, 255, 255, 0.1);
   --surface-active: rgba(108, 92, 231, 0.28);
+  --surface-active: color-mix(in srgb, var(--accent) 28%, transparent);
 
   --text-primary: #f5f5f7;
   --text-secondary: #b4b4c6;
@@ -367,6 +373,58 @@ button {
   background: var(--accent);
   color: #fff;
   font-weight: 600;
+}
+
+.accent-picker {
+  margin-top: 14px;
+}
+
+.accent-options {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.accent-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  min-width: 0;
+  padding: 0 7px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.accent-option:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.accent-option.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.accent-dot {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+}
+
+.accent-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .settings-hint {

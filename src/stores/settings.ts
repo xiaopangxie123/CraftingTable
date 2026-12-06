@@ -6,6 +6,7 @@ import type { Settings, Theme } from '../lib/types'
 const DEFAULT_SETTINGS: Settings = {
   globalShortcut: 'Alt+Space',
   theme: 'system',
+  accentColor: '#6c5ce7',
   autoStart: false,
   clipboardLimit: 100,
   clipboardAutoPaste: false,
@@ -78,14 +79,40 @@ export const useSettingsStore = defineStore('settings', {
       return saved
     },
 
+    /// 持久化主题色并立即应用
+    async setAccentColor(color: string): Promise<boolean> {
+      let saved = true
+      try {
+        await saveSetting('accent_color', color)
+      } catch (error) {
+        console.warn('保存主题色失败', error)
+        saved = false
+      }
+      this.settings.accentColor = color
+      this.applyAccent()
+      return saved
+    },
+
     /// 仅更新本地状态（供后续设置项复用）
     updateLocal(partial: Partial<Settings>) {
       this.settings = { ...this.settings, ...partial }
     },
 
+    /// 将强调色写入 CSS 变量，--accent-strong / --accent-soft 在样式中自动派生
+    applyAccent() {
+      const color = this.settings.accentColor || DEFAULT_SETTINGS.accentColor
+      document.documentElement.style.setProperty('--accent', color)
+      try {
+        window.localStorage.setItem('craftingtable-accent', color)
+      } catch {
+        // localStorage 不可用时仅依赖当前页面 CSS 变量
+      }
+    },
+
     /// 写入 html[data-theme]，并按档位维护系统主题监听
     applyTheme() {
       document.documentElement.dataset.theme = this.effectiveTheme
+      this.applyAccent()
 
       if (this.settings.theme === 'system') {
         if (!detachSystemThemeListener) {

@@ -28,10 +28,31 @@ const uiStore = useUiStore()
 const settingsStore = useSettingsStore()
 
 const themeError = ref('')
+const accentError = ref('')
+
+/// 预设主题色，兼顾浅色与深色主题下的可读性
+const accentPresets = [
+  { name: '紫罗兰', color: '#6c5ce7' },
+  { name: '靛蓝', color: '#4f46e5' },
+  { name: '海蓝', color: '#2563eb' },
+  { name: '青碧', color: '#0d9488' },
+  { name: '翠绿', color: '#16a34a' },
+  { name: '琥珀', color: '#d97706' },
+  { name: '珊瑚', color: '#ea580c' },
+  { name: '玫红', color: '#db2777' },
+]
 
 async function selectTheme(theme: Theme) {
   const saved = await settingsStore.setTheme(theme)
   themeError.value = saved ? '' : '保存主题设置失败，请稍后重试'
+}
+
+async function selectAccent(color: string) {
+  if (color === settingsStore.settings.accentColor) {
+    return
+  }
+  const saved = await settingsStore.setAccentColor(color)
+  accentError.value = saved ? '' : '保存主题色失败，请稍后重试'
 }
 
 /* ---------- 开机自启 ---------- */
@@ -2121,6 +2142,37 @@ async function confirmClearHabitStats() {
             class="settings-error"
           >
             {{ themeError }}
+          </p>
+
+          <div class="accent-picker">
+            <span class="settings-label">主题色</span>
+            <div class="accent-options">
+              <button
+                v-for="preset in accentPresets"
+                :key="preset.color"
+                type="button"
+                class="accent-option"
+                :class="{ active: settingsStore.settings.accentColor === preset.color }"
+                :title="preset.name"
+                :aria-label="preset.name"
+                @click="selectAccent(preset.color)"
+              >
+                <span
+                  class="accent-dot"
+                  :style="{ background: preset.color }"
+                />
+                <span class="accent-name">{{ preset.name }}</span>
+              </button>
+            </div>
+          </div>
+          <p
+            v-if="accentError"
+            class="settings-error"
+          >
+            {{ accentError }}
+          </p>
+          <p class="settings-hint">
+            主题色立即生效，并随主题设置适配浅色与深色。
           </p>
         </section>
       </div>

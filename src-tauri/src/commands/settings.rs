@@ -19,6 +19,13 @@ fn valid_shortcut(value: &str) -> bool {
     !value.trim().is_empty() && value.chars().count() <= 64
 }
 
+/// 强调色只接受 #RRGGBB，避免前端注入任意 CSS
+fn valid_accent_color(value: &str) -> bool {
+    value.len() == 7
+        && value.starts_with('#')
+        && value[1..].chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
 fn read_bool_setting(conn: &Connection, key: &str, default: bool) -> Result<bool, String> {
     match read_value(conn, key)? {
         Some(value) => match value.as_str() {
@@ -106,6 +113,18 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         None => {
             log::warn!("缺少设置项 theme，使用默认值");
             defaults.theme.clone()
+        }
+    };
+
+    let accent_color = match read_value(&conn, "accent_color")? {
+        Some(value) if valid_accent_color(&value) => value,
+        Some(value) => {
+            log::warn!("设置项 accent_color 的值无效（{value}），使用默认值");
+            defaults.accent_color.clone()
+        }
+        None => {
+            log::warn!("缺少设置项 accent_color，使用默认值");
+            defaults.accent_color.clone()
         }
     };
 
@@ -203,6 +222,7 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
     Ok(Settings {
         global_shortcut,
         theme,
+        accent_color,
         auto_start,
         clipboard_limit,
         clipboard_auto_paste,
@@ -244,6 +264,11 @@ pub fn save_setting(
         "theme" => {
             if !matches!(value.as_str(), "system" | "light" | "dark") {
                 return Err("主题只能是 system、light 或 dark".to_string());
+            }
+        }
+        "accent_color" => {
+            if !valid_accent_color(&value) {
+                return Err("主题色必须是 #RRGGBB 格式".to_string());
             }
         }
         "clipboard_limit" => match value.parse::<i64>() {
@@ -350,6 +375,9 @@ pub fn save_setting(
             if let Err(err) = crate::commands::window::update_sentinel_geometry(&app) {
                 log::warn!("调整触发区缩放失败：{err}");
             }
+        }
+        ("accent_color", _) => {
+            crate::commands::window::set_edge_hint_accent(&app, &value);
         }
         _ => {}
     }

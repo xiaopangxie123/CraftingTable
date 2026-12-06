@@ -180,6 +180,8 @@ export interface ShareInfo {
 export interface Settings {
   globalShortcut: string
   theme: Theme
+  /// 主题强调色，格式 #RRGGBB
+  accentColor: string
   /// 是否随 Windows 登录自动启动
   autoStart: boolean
   clipboardLimit: number

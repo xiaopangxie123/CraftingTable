@@ -114,6 +114,10 @@ const MIGRATIONS: &[&str] = &[
     INSERT OR IGNORE INTO settings (key, value) VALUES ('edge_zone_offset_percent', '0');
     INSERT OR IGNORE INTO settings (key, value) VALUES ('ui_scale_percent', '100');
     "#,
+    // v10：主题强调色
+    r#"
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('accent_color', '#6c5ce7');
+    "#,
 ];
 
 /// 打开（或创建）数据库并执行迁移
@@ -164,7 +168,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let tags_column: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('notes') WHERE name = 'tags'",
@@ -196,7 +200,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let quick_actions_table: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'quick_actions'",

@@ -5,6 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>CraftingTable 触发区提示</title>
     <style>
+      :root {
+        --hint-accent: #6c5ce7;
+      }
+
       html,
       body {
         background: transparent;
@@ -20,12 +24,28 @@
         position: fixed;
         inset: 0;
         box-sizing: border-box;
-        border: 2px dashed rgba(139, 123, 255, 0.95);
+        border: 2px dashed var(--hint-accent);
         border-radius: 8px 0 0 8px;
         background: rgba(108, 92, 231, 0.18);
+        background: color-mix(in srgb, var(--hint-accent) 18%, transparent);
         box-shadow: inset 0 0 14px rgba(108, 92, 231, 0.45);
+        box-shadow: inset 0 0 14px color-mix(in srgb, var(--hint-accent) 45%, transparent);
       }
     </style>
+    <script>
+      // 主题色由 Rust 在显示前注入；本地缓存作为页面首次加载的兜底
+      (function () {
+        const params = new URLSearchParams(window.location.search)
+        const raw = (params.get('accent') || '').replace(/^#/, '')
+        const fallback = localStorage.getItem('craftingtable-accent') || ''
+        const color = /^[0-9a-fA-F]{6}$/.test(raw)
+          ? '#' + raw
+          : (/^#[0-9a-fA-F]{6}$/.test(fallback) ? fallback : '')
+        if (color) {
+          document.documentElement.style.setProperty('--hint-accent', color)
+        }
+      })()
+    </script>
   </head>
   <body>
     <div
