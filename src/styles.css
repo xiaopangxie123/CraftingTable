@@ -126,20 +126,6 @@ button {
   outline-offset: -2px;
 }
 
-/* 渐显：保留面板底色，仅提升透明度，避免首帧露出灰色背景 */
-.app-shell.fade-in {
-  animation: shell-fade-in 160ms ease-out;
-}
-
-@keyframes shell-fade-in {
-  from {
-    opacity: 0.55;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
 /* 标题栏 */
 .title-bar {
   display: flex;

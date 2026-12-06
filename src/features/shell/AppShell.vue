@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import {
   hideMainWindow,
@@ -47,24 +47,6 @@ watch(
     }
   },
 )
-
-// 呼出时重放渐显动画：只改变透明度，不做位移，避免灰色首帧
-const fadeIn = ref(false)
-let fadeTimer = -1
-
-async function playFadeIn() {
-  if (fadeTimer !== -1) {
-    window.clearTimeout(fadeTimer)
-    fadeTimer = -1
-  }
-  fadeIn.value = false
-  await nextTick()
-  fadeIn.value = true
-  fadeTimer = window.setTimeout(() => {
-    fadeIn.value = false
-    fadeTimer = -1
-  }, 200)
-}
 
 let unlistenDragActive = () => {}
 let unlistenMainVisible = () => {}
@@ -121,7 +103,6 @@ onMounted(async () => {
     uiStore.visible = visible
     if (visible) {
       trackView(uiStore.activeTab)
-      void playFadeIn()
     }
   })
 
@@ -155,17 +136,13 @@ onUnmounted(() => {
   unlistenFilesDropped = () => {}
   unlistenOpenView = () => {}
   unlistenOpenSettings = () => {}
-  if (fadeTimer !== -1) {
-    window.clearTimeout(fadeTimer)
-    fadeTimer = -1
-  }
 })
 </script>
 
 <template>
   <section
     class="app-shell"
-    :class="{ 'drag-active': uiStore.dragActive, 'fade-in': fadeIn }"
+    :class="{ 'drag-active': uiStore.dragActive }"
     @pointerdown="handlePointerDown"
   >
     <header

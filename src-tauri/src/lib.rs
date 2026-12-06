@@ -139,6 +139,9 @@ pub fn run() {
             if let Err(err) = commands::window::create_sentinel(app.handle()) {
                 log::warn!("边缘感应窗口初始化失败：{err}");
             }
+            if let Err(err) = commands::window::create_tray_menu_window(app.handle()) {
+                log::warn!("托盘菜单窗口初始化失败：{err}");
+            }
 
             services::watcher::start(app.handle().clone());
             services::clipboard_watcher::start(app.handle().clone());
@@ -212,7 +215,8 @@ pub fn run() {
             commands::window::toggle_main_window,
             commands::window::hide_main_window,
             commands::window::pin_main_window,
-            commands::window::update_shortcut
+            commands::window::update_shortcut,
+            commands::window::tray_menu_action
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

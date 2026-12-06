@@ -2,7 +2,6 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use rusqlite::OptionalExtension;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
     AppHandle, DragDropEvent, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition,
@@ -15,7 +14,14 @@ use crate::state::AppState;
 pub const MAIN_LABEL: &str = "main";
 pub const SENTINEL_LABEL: &str = "edge-sentinel";
 pub const EDGE_HINT_LABEL: &str = "edge-hint";
+pub const TRAY_MENU_LABEL: &str = "tray-menu";
 pub const DOCK_MARGIN: f64 = 16.0;
+
+/// 自定义托盘菜单窗口的逻辑尺寸，与 tray-menu.html 内容保持一致
+const TRAY_MENU_WIDTH: f64 = 268.0;
+const TRAY_MENU_HEIGHT: f64 = 312.0;
+/// 菜单底边与光标之间留出的间距
+const TRAY_MENU_GAP: f64 = 8.0;
 
 /// 边缘感应参数缺省值，读取设置失败时回退
 const DEFAULT_EDGE_WIDTH: i64 = 8;
@@ -144,6 +150,20 @@ fn current_accent_color(app: &AppHandle) -> String {
             && value[1..].chars().all(|ch| ch.is_ascii_hexdigit())
     })
     .unwrap_or(fallback)
+}
+
+/// 读取当前主题设置，用于让托盘菜单跟随应用主题
+fn current_theme(app: &AppHandle) -> String {
+    let state = app.state::<AppState>();
+    let Ok(conn) = state.db.lock() else {
+        return "system".to_string();
+    };
+    conn.query_row("SELECT value FROM settings WHERE key = 'theme'", [], |row| {
+        row.get::<_, String>(0)
+    })
+    .ok()
+    .filter(|value| matches!(value.as_str(), "light" | "dark" | "system"))
+    .unwrap_or_else(|| "system".to_string())
 }
 
 /// 更新触发区提示窗口的虚线颜色
@@ -562,55 +582,24 @@ pub fn request_quit(app: &AppHandle) {
     app.exit(0);
 }
 
-/// 创建系统托盘图标与右键菜单
+/// 创建系统托盘图标；右键由自定义菜单窗口处理，左键呼出主窗口
 pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
-    let notes = MenuItem::with_id(app, "view-notes", "备忘", true, None::<&str>)?;
-    let files = MenuItem::with_id(app, "view-files", "文件", true, None::<&str>)?;
-    let clipboard = MenuItem::with_id(app, "view-clipboard", "剪贴板", true, None::<&str>)?;
-    let actions = MenuItem::with_id(app, "view-actions", "自定义功能", true, None::<&str>)?;
-    let settings = MenuItem::with_id(app, "open-settings", "设置", true, None::<&str>)?;
-    let separator = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "关闭 CraftingTable", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &notes,
-            &files,
-            &clipboard,
-            &actions,
-            &settings,
-            &separator,
-            &quit,
-        ],
-    )?;
-
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .tooltip("CraftingTable")
-        .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "view-notes" => open_view(app, "notes"),
-            "view-files" => open_view(app, "files"),
-            "view-clipboard" => open_view(app, "clipboard"),
-            "view-actions" => open_view(app, "actions"),
-            "open-settings" => {
-                reveal_main(app);
-                if let Err(err) = app.emit("open-settings", ()) {
-                    log::warn!("发送 open-settings 事件失败：{err}");
-                }
-            }
-            "quit" => request_quit(app),
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
-            } = event
-            {
-                reveal_main(tray.app_handle());
-            }
+            } => reveal_main(tray.app_handle()),
+            TrayIconEvent::Click {
+                button: MouseButton::Right,
+                button_state: MouseButtonState::Up,
+                position,
+                ..
+            } => show_tray_menu(tray.app_handle(), position),
+            _ => {}
         });
 
     let icon = {
@@ -632,6 +621,134 @@ pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     builder.build(app)?;
     log::info!("系统托盘图标已创建");
     Ok(())
+}
+
+/// 创建托盘右键菜单窗口：无边框、置顶、实底，启动时隐藏
+pub fn create_tray_menu_window(app: &AppHandle) -> Result<(), String> {
+    if app.get_webview_window(TRAY_MENU_LABEL).is_some() {
+        return Ok(());
+    }
+
+    let menu = WebviewWindowBuilder::new(
+        app,
+        TRAY_MENU_LABEL,
+        WebviewUrl::App("tray-menu.html".into()),
+    )
+    .inner_size(TRAY_MENU_WIDTH, TRAY_MENU_HEIGHT)
+    .decorations(false)
+    // 不做透明窗口：实底绘制可避免 WebView2 灰色底透出
+    .transparent(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(false)
+    .visible(false)
+    .shadow(false)
+    .resizable(false)
+    .build()
+    .map_err(|err| format!("创建托盘菜单窗口失败：{err}"))?;
+
+    // Windows 11 下由 DWM 裁出圆角，Windows 10 保持直角
+    round_window_corners(&menu);
+
+    let handle = app.clone();
+    menu.on_window_event(move |event| match event {
+        // 点击菜单外任意位置会失去焦点，此时收起菜单
+        WindowEvent::Focused(false) => hide_tray_menu(&handle),
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            hide_tray_menu(&handle);
+        }
+        _ => {}
+    });
+
+    Ok(())
+}
+
+/// 隐藏托盘菜单
+fn hide_tray_menu(app: &AppHandle) {
+    let Some(menu) = app.get_webview_window(TRAY_MENU_LABEL) else {
+        return;
+    };
+    if let Err(err) = menu.hide() {
+        log::warn!("隐藏托盘菜单失败：{err}");
+    }
+}
+
+/// 在托盘图标上方显示右键菜单，按光标位置对齐并限制在工作区内
+fn show_tray_menu(app: &AppHandle, cursor: PhysicalPosition<f64>) {
+    let Some(menu) = app.get_webview_window(TRAY_MENU_LABEL) else {
+        log::warn!("托盘菜单窗口尚未创建，忽略右键事件");
+        return;
+    };
+
+    let monitor = app
+        .monitor_from_point(cursor.x, cursor.y)
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten());
+    let scale = monitor.as_ref().map(|m| m.scale_factor()).unwrap_or(1.0);
+
+    let width = (TRAY_MENU_WIDTH * scale).round() as i64;
+    let height = (TRAY_MENU_HEIGHT * scale).round() as i64;
+    let gap = (TRAY_MENU_GAP * scale).round() as i64;
+
+    // 默认在光标左上方展开，避免遮挡任务栏
+    let mut x = cursor.x.round() as i64 - width;
+    let mut y = cursor.y.round() as i64 - height - gap;
+
+    if let Some(monitor) = monitor.as_ref() {
+        let area = monitor.work_area();
+        let min_x = area.position.x as i64;
+        let min_y = area.position.y as i64;
+        let max_x = (min_x + area.size.width as i64 - width).max(min_x);
+        let max_y = (min_y + area.size.height as i64 - height).max(min_y);
+        x = x.clamp(min_x, max_x);
+        y = y.clamp(min_y, max_y);
+    }
+
+    if let Err(err) = menu.set_position(PhysicalPosition::new(x as i32, y as i32)) {
+        log::warn!("设置托盘菜单位置失败：{err}");
+    }
+
+    // 每次显示前同步主题色与主题
+    let accent = current_accent_color(app);
+    let theme = current_theme(app);
+    let script = format!(
+        "document.documentElement.style.setProperty('--menu-accent', '{accent}');\
+         document.documentElement.dataset.theme = '{theme}';"
+    );
+    if let Err(err) = menu.eval(&script) {
+        log::warn!("更新托盘菜单样式失败：{err}");
+    }
+
+    if let Err(err) = menu.show() {
+        log::warn!("显示托盘菜单失败：{err}");
+        return;
+    }
+    if let Err(err) = menu.set_focus() {
+        log::warn!("聚焦托盘菜单失败：{err}");
+    }
+}
+
+/// 托盘菜单项点击：先关闭菜单，再执行对应动作
+#[tauri::command]
+pub fn tray_menu_action(app: AppHandle, action: String) {
+    hide_tray_menu(&app);
+    match action.as_str() {
+        "view-notes" => open_view(&app, "notes"),
+        "view-files" => open_view(&app, "files"),
+        "view-clipboard" => open_view(&app, "clipboard"),
+        "view-actions" => open_view(&app, "actions"),
+        "open-settings" => {
+            reveal_main(&app);
+            if let Err(err) = app.emit("open-settings", ()) {
+                log::warn!("发送 open-settings 事件失败：{err}");
+            }
+        }
+        "quit" => request_quit(&app),
+        "close" => {}
+        _ => log::warn!("未知的托盘菜单动作：{action}"),
+    }
 }
 
 /// 读取一个整数设置项，缺失或越界时回退默认值并记录告警
