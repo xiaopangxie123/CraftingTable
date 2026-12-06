@@ -12,6 +12,8 @@ use crate::state::AppState;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const LONG_PRESS: Duration = Duration::from_millis(300);
 const MOVE_THRESHOLD: i32 = 5;
+/// 按下后至少移动这么多像素才视为拖拽，避免普通点击误触发虚线框
+const HINT_DRAG_THRESHOLD: i32 = 12;
 
 /// 启动后台感应线程；线程失败只记录日志，不影响应用运行
 pub fn start(app: AppHandle) {
@@ -36,11 +38,19 @@ fn run(app: AppHandle) {
     let mut hover_started: Option<Instant> = None;
     // 拖拽时是否已通知感应窗口显示虚线框
     let mut zone_hint_visible = false;
+    let mut zone_hint_press: Option<(i32, i32)> = None;
+    let mut zone_hint_armed = false;
 
     loop {
         let left_down = is_left_button_down();
         sync_sentinel(&app, left_down, &mut sentinel_ignores);
-        check_zone_hint(&app, left_down, &mut zone_hint_visible);
+        check_zone_hint(
+            &app,
+            left_down,
+            &mut zone_hint_visible,
+            &mut zone_hint_press,
+            &mut zone_hint_armed,
+        );
         check_edge_hover(&app, left_down, &mut hover_armed, &mut hover_started);
         check_preview_away(&app, left_down);
         check_external_long_press(&app, left_down, &mut press, &mut long_press_fired);
@@ -249,12 +259,45 @@ fn check_edge_hover(
 }
 
 /// 拖拽时在右侧触发区显示虚线框，提示可放置位置
-fn check_zone_hint(app: &AppHandle, left_down: bool, hint_visible: &mut bool) {
-    let should_show = if left_down {
+fn check_zone_hint(
+    app: &AppHandle,
+    left_down: bool,
+    hint_visible: &mut bool,
+    press: &mut Option<(i32, i32)>,
+    armed: &mut bool,
+) {
+    if !left_down {
+        *press = None;
+        *armed = false;
+        if *hint_visible {
+            *hint_visible = false;
+            set_edge_hint_visible(app, false);
+        }
+        return;
+    }
+
+    let Some((cursor_x, cursor_y)) = cursor_position() else {
+        return;
+    };
+
+    if press.is_none() {
+        *press = Some((cursor_x, cursor_y));
+        // 从主窗口内部开始的点击不算拖拽，避免点设置按钮时闪出虚线框
+        *armed = !cursor_in_main_window(app, cursor_x, cursor_y);
+    }
+
+    let Some((start_x, start_y)) = *press else {
+        return;
+    };
+    let dx = cursor_x - start_x;
+    let dy = cursor_y - start_y;
+    let moved = dx * dx + dy * dy >= HINT_DRAG_THRESHOLD * HINT_DRAG_THRESHOLD;
+
+    let should_show = if *armed && moved {
         let app_state = app.state::<AppState>();
         let sense_width = app_state.edge_sense_width.load(Ordering::SeqCst);
-        match (main_monitor_area(app), cursor_position()) {
-            (Some((area_x, area_y, width, height, scale)), Some((cursor_x, cursor_y))) => {
+        match main_monitor_area(app) {
+            Some((area_x, area_y, width, height, scale)) => {
                 let right = area_x + width as i32;
                 let edge = (sense_width as f64 * scale).round() as i32;
                 let (zone_top, zone_bottom) = edge_zone_vertical(area_y, height, scale);
@@ -264,7 +307,7 @@ fn check_zone_hint(app: &AppHandle, left_down: bool, hint_visible: &mut bool) {
                     && cursor_y >= zone_top - 80
                     && cursor_y < zone_bottom + 80
             }
-            _ => false,
+            None => false,
         }
     } else {
         false
@@ -275,6 +318,22 @@ fn check_zone_hint(app: &AppHandle, left_down: bool, hint_visible: &mut bool) {
     }
     *hint_visible = should_show;
     set_edge_hint_visible(app, should_show);
+}
+
+fn cursor_in_main_window(app: &AppHandle, cursor_x: i32, cursor_y: i32) -> bool {
+    if !main_window_is_visible(app) {
+        return false;
+    }
+    let Some(window) = app.get_webview_window(MAIN_LABEL) else {
+        return false;
+    };
+    let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+        return false;
+    };
+    cursor_x >= position.x
+        && cursor_x < position.x + size.width as i32
+        && cursor_y >= position.y
+        && cursor_y < position.y + size.height as i32
 }
 
 /// 预览模式下鼠标离开窗口（含边缘与停靠间距）时自动隐藏
