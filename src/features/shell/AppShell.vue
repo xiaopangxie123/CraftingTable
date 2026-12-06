@@ -2,13 +2,15 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import {
+  checkUpdate,
   hideMainWindow,
   importPaths,
+  openUpdatePage,
   pinMainWindow,
   recordHabitEvent,
 } from '../../lib/api'
 import { t } from '../../lib/i18n'
-import type { TabKey } from '../../lib/types'
+import type { TabKey, UpdateInfo } from '../../lib/types'
 import { useNotesStore } from '../../stores/notes'
 import { useSettingsStore } from '../../stores/settings'
 import { useUiStore } from '../../stores/ui'
@@ -62,6 +64,44 @@ function handlePointerDown() {
   })
 }
 
+/// 更新提示：仅在发现新版本且用户未关闭时显示
+const updateInfo = ref<UpdateInfo | null>(null)
+const updateDismissed = ref(false)
+
+function maybeCheckUpdate() {
+  if (!settingsStore.settings.updateCheckEnabled) {
+    return
+  }
+  void checkUpdate()
+    .then((info) => {
+      if (!info) {
+        return
+      }
+      updateInfo.value = info
+      updateDismissed.value = false
+      console.info('[update] 发现新版本', info.version)
+    })
+    .catch((error) => {
+      console.warn('[update] 检查更新失败', error)
+    })
+}
+
+function dismissUpdate() {
+  updateDismissed.value = true
+}
+
+async function openReleasePage() {
+  if (!updateInfo.value) {
+    return
+  }
+  try {
+    await openUpdatePage(updateInfo.value.url)
+    updateDismissed.value = true
+  } catch (error) {
+    console.warn('[update] 打开更新页面失败', error)
+  }
+}
+
 /// 导入中标记：忽略并发的重复拖入，避免重复导入
 const importing = ref(false)
 
@@ -93,7 +133,10 @@ async function handleFilesDropped(paths: string[]) {
 }
 
 onMounted(async () => {
-  void settingsStore.load()
+  // 等设置载入后再决定是否自动检查更新
+  void settingsStore.load().then(() => {
+    maybeCheckUpdate()
+  })
 
   unlistenDragActive = await listen('drag-active', (event) => {
     uiStore.dragActive = Boolean(event.payload)
@@ -191,8 +234,8 @@ onUnmounted(() => {
         <button
           type="button"
           class="icon-btn"
-          :title="t('隐藏窗口', 'Hide window')"
-          :aria-label="t('隐藏窗口', 'Hide window')"
+          :title="t('最小化', 'Minimize')"
+          :aria-label="t('最小化', 'Minimize')"
           @click="handleHideWindow"
         >
           <svg
@@ -206,10 +249,7 @@ onUnmounted(() => {
             stroke-linejoin="round"
             aria-hidden="true"
           >
-            <path d="M3 3l18 18" />
-            <path d="M10.6 10.6a2 2 0 0 0 2.8 2.8" />
-            <path d="M9.9 5.1A10.4 10.4 0 0 1 12 5c7 0 10 7 10 7a17.8 17.8 0 0 1-3.2 4.2" />
-            <path d="M6.6 6.6A17.8 17.8 0 0 0 2 12s3 7 10 7a10.4 10.4 0 0 0 5.4-1.6" />
+            <path d="M5 12h14" />
           </svg>
         </button>
       </div>
@@ -252,6 +292,48 @@ onUnmounted(() => {
         {{ t('自定义', 'Actions') }}
       </button>
     </nav>
+
+    <div
+      v-if="updateInfo && !updateDismissed"
+      class="update-banner"
+      role="status"
+    >
+      <div class="update-banner-text">
+        <strong>
+          {{
+            t('发现新版本 {version}', 'Update {version} available', {
+              version: updateInfo.version,
+            })
+          }}
+        </strong>
+        <span>
+          {{
+            t(
+              '前往 GitHub 查看更新说明并下载。',
+              'See what’s new and download it on GitHub.',
+            )
+          }}
+        </span>
+      </div>
+      <div class="update-banner-actions">
+        <button
+          type="button"
+          class="update-banner-link"
+          @click="openReleasePage"
+        >
+          {{ t('前往 GitHub', 'Open GitHub') }}
+        </button>
+        <button
+          type="button"
+          class="update-banner-dismiss"
+          :title="t('稍后', 'Later')"
+          :aria-label="t('稍后', 'Later')"
+          @click="dismissUpdate"
+        >
+          ×
+        </button>
+      </div>
+    </div>
 
     <div class="content">
       <KeepAlive>

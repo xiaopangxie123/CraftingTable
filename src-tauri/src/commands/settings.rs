@@ -230,6 +230,11 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
     )?;
     let habit_hint_enabled =
         read_bool_setting(&conn, "habit_hint_enabled", defaults.habit_hint_enabled)?;
+    let update_check_enabled = read_bool_setting(
+        &conn,
+        "update_check_enabled",
+        defaults.update_check_enabled,
+    )?;
 
     Ok(Settings {
         global_shortcut,
@@ -255,6 +260,7 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         ui_scale_percent,
         habit_stats_enabled,
         habit_hint_enabled,
+        update_check_enabled,
     })
 }
 
@@ -304,7 +310,8 @@ pub fn save_setting(
         | "share_one_time"
         | "share_permanent"
         | "habit_stats_enabled"
-        | "habit_hint_enabled" => {
+        | "habit_hint_enabled"
+        | "update_check_enabled" => {
             if value != "true" && value != "false" {
                 return Err(format!("设置项 {key} 只能是 true 或 false"));
             }

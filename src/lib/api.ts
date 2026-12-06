@@ -17,6 +17,7 @@ import type {
   StorageInfo,
   TempFile,
   TempNote,
+  UpdateInfo,
 } from './types'
 
 /// 通用命令调用工具，供后续业务模块复用
@@ -49,6 +50,16 @@ export function saveSetting(key: string, value: string): Promise<void> {
 
 export function setAutoStart(enabled: boolean): Promise<boolean> {
   return invokeCommand<boolean>('set_auto_start', { enabled })
+}
+
+/// 请求 GitHub latest release；已是最新或检查关闭时返回 null
+export function checkUpdate(): Promise<UpdateInfo | null> {
+  return invokeCommand<UpdateInfo | null>('check_update')
+}
+
+/// 使用系统浏览器打开 GitHub 发布页
+export function openUpdatePage(url: string): Promise<void> {
+  return invokeCommand<void>('open_update_page', { url })
 }
 
 export function listNotes(): Promise<Note[]> {

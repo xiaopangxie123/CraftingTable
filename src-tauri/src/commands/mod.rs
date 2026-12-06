@@ -11,4 +11,5 @@ pub mod share;
 pub mod settings;
 pub mod shutdown;
 pub mod storage;
+pub mod update;
 pub mod window;

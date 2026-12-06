@@ -231,7 +231,9 @@ pub fn run() {
             commands::window::tray_menu_action,
             commands::storage::get_storage_info,
             commands::storage::migrate_storage,
-            commands::storage::restart_app
+            commands::storage::restart_app,
+            commands::update::check_update,
+            commands::update::open_update_page
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -86,6 +86,8 @@ pub struct Settings {
     pub habit_stats_enabled: bool,
     /// 习惯提示开关，默认开启
     pub habit_hint_enabled: bool,
+    /// 启动时自动检查更新，默认开启
+    pub update_check_enabled: bool,
 }
 
 /// 本地习惯摘要，统计近 30 天的功能、时段与导出目录偏好
@@ -124,6 +126,7 @@ impl Default for Settings {
             ui_scale_percent: 100,
             habit_stats_enabled: false,
             habit_hint_enabled: true,
+            update_check_enabled: true,
         }
     }
 }

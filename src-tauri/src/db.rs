@@ -122,6 +122,10 @@ const MIGRATIONS: &[&str] = &[
     r#"
     INSERT OR IGNORE INTO settings (key, value) VALUES ('language', 'zh-CN');
     "#,
+    // v12：自动检查更新，默认开启
+    r#"
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('update_check_enabled', 'true');
+    "#,
 ];
 
 /// 打开（或创建）数据库并执行迁移

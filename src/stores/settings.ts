@@ -28,6 +28,7 @@ const DEFAULT_SETTINGS: Settings = {
   uiScalePercent: 100,
   habitStatsEnabled: false,
   habitHintEnabled: true,
+  updateCheckEnabled: true,
 }
 
 const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)')

@@ -106,6 +106,35 @@ async function onAutoStartChange(event: Event) {
   }
 }
 
+/* ---------- 自动检查更新 ---------- */
+
+const savingUpdateCheck = ref(false)
+const updateCheckError = ref('')
+
+async function onUpdateCheckChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.updateCheckEnabled
+  if (next === current) {
+    return
+  }
+
+  savingUpdateCheck.value = true
+  try {
+    await saveSetting('update_check_enabled', String(next))
+    settingsStore.updateLocal({ updateCheckEnabled: next })
+    updateCheckError.value = ''
+  } catch (error) {
+    input.checked = current
+    updateCheckError.value = errorText(
+      error,
+      t('保存更新设置失败', 'Failed to save update setting'),
+    )
+  } finally {
+    savingUpdateCheck.value = false
+  }
+}
+
 /* ---------- 数据存储目录 ---------- */
 
 const storageInfo = ref<StorageInfo | null>(null)
@@ -1515,6 +1544,42 @@ async function confirmClearHabitStats() {
             class="settings-error"
           >
             {{ autoStartError }}
+          </p>
+        </section>
+
+        <section class="settings-section">
+          <h3 class="settings-section-title">
+            {{ t('更新', 'Updates') }}
+          </h3>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="update-check"
+            >
+              {{ t('自动检查更新', 'Check for updates automatically') }}
+            </label>
+            <input
+              id="update-check"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.updateCheckEnabled"
+              :disabled="savingUpdateCheck"
+              @change="onUpdateCheckChange"
+            >
+          </div>
+          <p class="settings-hint">
+            {{
+              t(
+                '启动时检查 GitHub 上的最新版本；发现新版本时显示提示，可一键前往下载。',
+                'Checks GitHub for the latest version at startup and offers a link to download it when available.',
+              )
+            }}
+          </p>
+          <p
+            v-if="updateCheckError"
+            class="settings-error"
+          >
+            {{ updateCheckError }}
           </p>
         </section>
 

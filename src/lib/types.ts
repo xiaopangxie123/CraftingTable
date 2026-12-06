@@ -213,6 +213,15 @@ export interface Settings {
   habitStatsEnabled: boolean
   /// 使用习惯提示开关，默认开启
   habitHintEnabled: boolean
+  /// 启动时自动检查更新，默认开启
+  updateCheckEnabled: boolean
+}
+
+/// 发现的新版本信息
+export interface UpdateInfo {
+  version: string
+  /// GitHub 发布页地址
+  url: string
 }
 
 /// 本地数据目录信息
