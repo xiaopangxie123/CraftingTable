@@ -41,6 +41,10 @@ static APP_HANDLE: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
 #[cfg(windows)]
 const SUBCLASS_ID: usize = 0x4354; // "CT"，仅为区分本应用子类
 
+/// 避免关机取消恢复被重复调度
+#[cfg(windows)]
+static RECOVERY_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[cfg(windows)]
 unsafe extern "system" fn shutdown_proc(
     hwnd: windows::Win32::Foundation::HWND,
@@ -51,10 +55,16 @@ unsafe extern "system" fn shutdown_proc(
     _dwrefdata: usize,
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::UI::Shell::DefSubclassProc;
-    use windows::Win32::UI::WindowsAndMessaging::WM_QUERYENDSESSION;
+    use windows::Win32::UI::WindowsAndMessaging::{WM_ENDSESSION, WM_QUERYENDSESSION};
 
     if umsg == WM_QUERYENDSESSION {
         return handle_query_end_session(hwnd);
+    }
+    // wParam 为 FALSE 表示本次关机/注销已被取消，此时恢复被系统破坏的窗口状态
+    if umsg == WM_ENDSESSION && wparam.0 == 0 {
+        if let Some(app) = APP_HANDLE.get() {
+            schedule_post_shutdown_recovery(app);
+        }
     }
     DefSubclassProc(hwnd, umsg, wparam, lparam)
 }
@@ -72,7 +82,6 @@ fn handle_query_end_session(hwnd: windows::Win32::Foundation::HWND) -> windows::
     use crate::state::AppState;
 
     let allow = windows::Win32::Foundation::LRESULT(1);
-    let deny = windows::Win32::Foundation::LRESULT(0);
 
     let Some(app) = APP_HANDLE.get() else {
         log::warn!("关机保护尚未就绪，放行本次关机");
@@ -85,7 +94,7 @@ fn handle_query_end_session(hwnd: windows::Win32::Foundation::HWND) -> windows::
         Ok(temps) => temps.len(),
         Err(_) => {
             log::error!("关机保护读取临时便签失败，取消关机");
-            return deny;
+            return deny_shutdown(app);
         }
     };
     if count == 0 {
@@ -132,7 +141,7 @@ fn handle_query_end_session(hwnd: windows::Win32::Foundation::HWND) -> windows::
                         MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
                     );
                 }
-                deny
+                deny_shutdown(app)
             }
         }
     } else if choice == IDNO {
@@ -144,12 +153,96 @@ fn handle_query_end_session(hwnd: windows::Win32::Foundation::HWND) -> windows::
             }
             Err(_) => {
                 log::error!("关机保护清空临时便签失败，取消关机");
-                deny
+                deny_shutdown(app)
             }
         }
     } else {
         log::info!("用户取消关机");
-        deny
+        deny_shutdown(app)
+    }
+}
+
+/// 拒绝关机，并在系统结束本次会话流程后恢复窗口
+#[cfg(windows)]
+fn deny_shutdown(app: &AppHandle) -> windows::Win32::Foundation::LRESULT {
+    schedule_post_shutdown_recovery(app);
+    windows::Win32::Foundation::LRESULT(0)
+}
+
+/// 系统在关机尝试期间可能移除 DWM 亚克力并中断 WebView2 表面，
+/// 取消关机后延迟恢复主窗口背景，并重建托盘菜单窗口。
+#[cfg(windows)]
+fn schedule_post_shutdown_recovery(app: &AppHandle) {
+    if RECOVERY_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+
+    let app = app.clone();
+    std::thread::spawn(move || {
+        // 等系统结束本次 WM_ENDSESSION 流程，避免在会话结束过程中操作窗口
+        std::thread::sleep(std::time::Duration::from_millis(800));
+
+        let main_handle = app.clone();
+        if let Err(err) = app.run_on_main_thread(move || restore_main_window(&main_handle)) {
+            log::warn!("安排主窗口恢复失败：{err}");
+        }
+
+        // 给销毁托盘菜单窗口留出时间，再创建新的 WebView2 实例
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let menu_handle = app.clone();
+        if let Err(err) = app.run_on_main_thread(move || {
+            if let Err(err) = crate::commands::window::create_tray_menu_window(&menu_handle) {
+                log::warn!("重建托盘菜单窗口失败：{err}");
+            }
+        }) {
+            log::warn!("安排托盘菜单重建失败：{err}");
+        }
+
+        RECOVERY_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
+#[cfg(windows)]
+fn restore_main_window(app: &AppHandle) {
+    use tauri::Manager;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+
+    // 重新应用亚克力；DWM 在会话结束时可能已移除窗口背景
+    if let Some(main) = app.get_webview_window(crate::commands::window::MAIN_LABEL) {
+        // 可见窗口做一次隐藏/显示，促使 WebView2 重建合成表面
+        if main.is_visible().unwrap_or(false) {
+            let _ = main.hide();
+            if let Err(err) = crate::commands::window::show_no_activate(&main) {
+                log::warn!("恢复主窗口显示失败：{err}");
+            }
+        }
+        if let Err(err) = window_vibrancy::apply_acrylic(&main, None) {
+            log::warn!("恢复主窗口亚克力背景失败：{err}");
+        }
+        crate::commands::window::round_window_corners(&main);
+        if let Ok(hwnd) = main.hwnd() {
+            // SAFETY: hwnd 来自存活的主窗口，仅通知 DWM 重新计算窗口背景。
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
+    }
+
+    // 旧的菜单 WebView2 在会话结束后可能无法再渲染，销毁后重建
+    if let Some(menu) = app.get_webview_window(crate::commands::window::TRAY_MENU_LABEL) {
+        if let Err(err) = menu.destroy() {
+            log::warn!("销毁托盘菜单窗口失败：{err}");
+        }
     }
 }
 

@@ -2,7 +2,7 @@
 
 CraftingTable 是一个常驻后台的 Windows 桌面「临时工作台」。它把临时便签、文件中转、剪贴板历史、自定义功能和局域网分享收进同一个轻量面板：一次快捷键或一次拖拽即可呼出，用完即走，需要长期保留时再显式保存。
 
-- 当前版本：**1.1.1**
+- 当前版本：**1.1.2**
 - 更新日志：[CHANGELOG.md](./CHANGELOG.md)
 - 平台：Windows 10 1809+ / Windows 11
 
@@ -65,7 +65,7 @@ CraftingTable 的定位是：**防打断、免复制、无缝衔接跨软件操�
 
 ### 2.2 运行
 
-CraftingTable 1.1.1 提供 Windows x64 发布包：
+CraftingTable 1.1.2 提供 Windows x64 发布包：
 
 1. 使用安装包（`.msi` 或 `-setup.exe`）按向导安装，或解压便携版压缩包后直接运行 `CraftingTable.exe`；
 2. 启动后程序常驻系统托盘，并在屏幕右侧显示面板；
