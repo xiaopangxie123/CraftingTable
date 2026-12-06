@@ -23,7 +23,8 @@
         "skipTaskbar": true,
         "focus": false,
         "visible": false,
-        "shadow": false
+        "shadow": false,
+        "generalAutofillEnabled": false
       }
     ],
     "security": {

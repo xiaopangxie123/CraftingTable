@@ -132,6 +132,10 @@ pub fn run() {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(1200));
+                    #[cfg(windows)]
+                    if let Some(main) = handle.get_webview_window(commands::window::MAIN_LABEL) {
+                        commands::window::disable_webview_autofill(&main);
+                    }
                     commands::dragdrop::install(handle);
                 });
             }

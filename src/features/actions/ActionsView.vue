@@ -545,6 +545,8 @@ onMounted(() => {
           class="editor-input"
           type="text"
           maxlength="32"
+          autocomplete="off"
+          spellcheck="false"
           placeholder="例如：打开终端"
           :disabled="saving"
         >

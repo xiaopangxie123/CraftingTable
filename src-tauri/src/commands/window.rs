@@ -282,6 +282,42 @@ pub fn round_window_corners(window: &WebviewWindow) {
 #[cfg(not(windows))]
 pub fn round_window_corners(_window: &WebviewWindow) {}
 
+/// 运行时强制关闭 WebView2 通用自动填充，作为配置项之外的兜底。
+#[cfg(windows)]
+pub fn disable_webview_autofill(window: &WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings4;
+    use windows_core::Interface;
+
+    let result = window.with_webview(|webview| {
+        let controller = webview.controller();
+        // SAFETY: 仅在 WebView2 完成初始化后调用，接口指针有效。
+        unsafe {
+            let Ok(core) = controller.CoreWebView2() else {
+                log::warn!("读取 WebView2 实例失败，跳过自动填充设置");
+                return;
+            };
+            let Ok(settings) = core.Settings() else {
+                log::warn!("读取 WebView2 设置失败，跳过自动填充设置");
+                return;
+            };
+            let Ok(settings4) = settings.cast::<ICoreWebView2Settings4>() else {
+                log::warn!("当前 WebView2 运行时不支持自动填充设置");
+                return;
+            };
+            let mut enabled = windows_core::BOOL::from(true);
+            if settings4.IsGeneralAutofillEnabled(&mut enabled).is_ok() {
+                log::info!("WebView2 通用自动填充：{}", enabled.as_bool());
+            }
+            if let Err(err) = settings4.SetIsGeneralAutofillEnabled(false) {
+                log::warn!("关闭 WebView2 通用自动填充失败：{err}");
+            }
+        }
+    });
+    if let Err(err) = result {
+        log::warn!("访问 WebView2 平台句柄失败：{err}");
+    }
+}
+
 /// 隐藏主窗口并广播可见性变化
 pub fn hide_main_window_impl(app: &AppHandle) -> Result<(), String> {
     app.state::<AppState>()
