@@ -206,6 +206,8 @@ pub fn run() {
             commands::clipboard::list_clipboard,
             commands::clipboard::copy_clipboard,
             commands::clipboard::clear_clipboard,
+            commands::clipboard::read_clipboard_text,
+            commands::clipboard::write_clipboard_text,
             commands::macros::list_macros,
             commands::macros::create_macro,
             commands::macros::update_macro,

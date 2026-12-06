@@ -114,6 +114,26 @@ pub fn copy_clipboard(
     Ok(())
 }
 
+/// 读取系统剪贴板文本，供应用内自定义右键菜单粘贴
+#[tauri::command]
+pub fn read_clipboard_text() -> Result<String, String> {
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|err| format!("读取剪贴板失败：{err}"))?;
+    clipboard
+        .get_text()
+        .map_err(|err| format!("读取剪贴板失败：{err}"))
+}
+
+/// 写入系统剪贴板文本，供应用内自定义右键菜单复制与剪切
+#[tauri::command]
+pub fn write_clipboard_text(text: String) -> Result<(), String> {
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|err| format!("写入剪贴板失败：{err}"))?;
+    clipboard
+        .set_text(text)
+        .map_err(|err| format!("写入剪贴板失败：{err}"))
+}
+
 #[tauri::command]
 pub fn clear_clipboard(app: AppHandle, state: State<AppState>) -> Result<usize, String> {
     let deleted = {

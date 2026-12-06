@@ -323,6 +323,15 @@ export function copyClipboard(id: number, autoPaste: boolean): Promise<void> {
   return invokeCommand<void>('copy_clipboard', { id, autoPaste })
 }
 
+/// 应用内自定义右键菜单：读取/写入系统剪贴板文本
+export function readClipboardText(): Promise<string> {
+  return invokeCommand<string>('read_clipboard_text')
+}
+
+export function writeClipboardText(text: string): Promise<void> {
+  return invokeCommand<void>('write_clipboard_text', { text })
+}
+
 export function clearClipboard(): Promise<number> {
   return invokeCommand<number>('clear_clipboard')
 }
