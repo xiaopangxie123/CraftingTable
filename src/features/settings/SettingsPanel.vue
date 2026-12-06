@@ -214,10 +214,25 @@ onUnmounted(() => {
 
 const edgeSenseWidth = ref(settingsStore.settings.edgeSenseWidth)
 const edgeTriggerDelayMs = ref(settingsStore.settings.edgeTriggerDelayMs)
+const edgeZoneOffsetPercent = ref(settingsStore.settings.edgeZoneOffsetPercent)
+const uiScalePercent = ref(settingsStore.settings.uiScalePercent)
 const edgeWidthError = ref('')
 const edgeDelayError = ref('')
+const edgeZoneError = ref('')
+const uiScaleError = ref('')
 const savingEdgeWidth = ref(false)
 const savingEdgeDelay = ref(false)
+const savingEdgeZone = ref(false)
+const savingUiScale = ref(false)
+
+const edgeZoneOffsetLabel = computed(() => {
+  if (edgeZoneOffsetPercent.value === 0) {
+    return '居中'
+  }
+  return edgeZoneOffsetPercent.value < 0
+    ? `上移 ${Math.abs(edgeZoneOffsetPercent.value)}%`
+    : `下移 ${edgeZoneOffsetPercent.value}%`
+})
 
 watch(
   () => settingsStore.settings.edgeSenseWidth,
@@ -229,6 +244,18 @@ watch(
   () => settingsStore.settings.edgeTriggerDelayMs,
   (value) => {
     edgeTriggerDelayMs.value = value
+  },
+)
+watch(
+  () => settingsStore.settings.edgeZoneOffsetPercent,
+  (value) => {
+    edgeZoneOffsetPercent.value = value
+  },
+)
+watch(
+  () => settingsStore.settings.uiScalePercent,
+  (value) => {
+    uiScalePercent.value = value
   },
 )
 
@@ -308,6 +335,70 @@ async function commitEdgeTriggerDelayMs() {
     console.warn('[settings] 保存触发延迟失败', error)
   } finally {
     savingEdgeDelay.value = false
+  }
+}
+
+async function commitEdgeZoneOffset() {
+  if (savingEdgeZone.value) {
+    return
+  }
+  const current = settingsStore.settings.edgeZoneOffsetPercent
+  const next = parseEdgeInteger(edgeZoneOffsetPercent.value, -40, 40)
+  if (next === null) {
+    edgeZoneOffsetPercent.value = current
+    edgeZoneError.value = '触发区位置需为 -40 到 40 的整数'
+    return
+  }
+  if (next === current) {
+    edgeZoneOffsetPercent.value = current
+    edgeZoneError.value = ''
+    return
+  }
+
+  savingEdgeZone.value = true
+  try {
+    await saveSetting('edge_zone_offset_percent', String(next))
+    settingsStore.updateLocal({ edgeZoneOffsetPercent: next })
+    edgeZoneOffsetPercent.value = next
+    edgeZoneError.value = ''
+  } catch (error) {
+    edgeZoneOffsetPercent.value = current
+    edgeZoneError.value = errorText(error, '保存触发区位置失败')
+    console.warn('[settings] 保存触发区位置失败', error)
+  } finally {
+    savingEdgeZone.value = false
+  }
+}
+
+async function commitUiScale() {
+  if (savingUiScale.value) {
+    return
+  }
+  const current = settingsStore.settings.uiScalePercent
+  const next = parseEdgeInteger(uiScalePercent.value, 80, 140)
+  if (next === null) {
+    uiScalePercent.value = current
+    uiScaleError.value = '界面缩放需为 80 到 140 的整数'
+    return
+  }
+  if (next === current) {
+    uiScalePercent.value = current
+    uiScaleError.value = ''
+    return
+  }
+
+  savingUiScale.value = true
+  try {
+    await saveSetting('ui_scale_percent', String(next))
+    settingsStore.updateLocal({ uiScalePercent: next })
+    uiScalePercent.value = next
+    uiScaleError.value = ''
+  } catch (error) {
+    uiScalePercent.value = current
+    uiScaleError.value = errorText(error, '保存界面缩放失败')
+    console.warn('[settings] 保存界面缩放失败', error)
+  } finally {
+    savingUiScale.value = false
   }
 }
 
@@ -1220,6 +1311,50 @@ async function confirmClearHabitStats() {
               @blur="commitEdgeTriggerDelayMs"
             >
           </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="edge-zone-offset"
+            >
+              触发区上下位置
+            </label>
+            <div class="settings-slider-wrap">
+              <input
+                id="edge-zone-offset"
+                v-model.number="edgeZoneOffsetPercent"
+                class="settings-range"
+                type="range"
+                min="-40"
+                max="40"
+                step="5"
+                :disabled="savingEdgeZone"
+                @change="commitEdgeZoneOffset"
+              >
+              <span class="settings-slider-value">{{ edgeZoneOffsetLabel }}</span>
+            </div>
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="ui-scale"
+            >
+              窗口与触发区缩放
+            </label>
+            <div class="settings-slider-wrap">
+              <input
+                id="ui-scale"
+                v-model.number="uiScalePercent"
+                class="settings-range"
+                type="range"
+                min="80"
+                max="140"
+                step="5"
+                :disabled="savingUiScale"
+                @change="commitUiScale"
+              >
+              <span class="settings-slider-value">{{ uiScalePercent }}%</span>
+            </div>
+          </div>
           <p
             v-if="edgeWidthError"
             class="settings-error"
@@ -1232,8 +1367,20 @@ async function confirmClearHabitStats() {
           >
             {{ edgeDelayError }}
           </p>
+          <p
+            v-if="edgeZoneError"
+            class="settings-error"
+          >
+            {{ edgeZoneError }}
+          </p>
+          <p
+            v-if="uiScaleError"
+            class="settings-error"
+          >
+            {{ uiScaleError }}
+          </p>
           <p class="settings-hint">
-            修改后立即生效，无需重启；窗口出现/收起不播放位移动画。
+            修改后立即生效；缩放会同步调整主窗口尺寸与右侧触发区高度。
           </p>
         </section>
 

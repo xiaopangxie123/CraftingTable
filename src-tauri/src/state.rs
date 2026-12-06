@@ -71,6 +71,10 @@ pub struct AppState {
     pub edge_sense_width: AtomicI64,
     /// 边缘悬停触发延迟（毫秒），由设置 edge_trigger_delay_ms 同步
     pub edge_trigger_delay_ms: AtomicI64,
+    /// 触发区垂直偏移百分比，由设置 edge_zone_offset_percent 同步
+    pub edge_zone_offset_percent: AtomicI64,
+    /// 主窗口与触发区缩放百分比，由设置 ui_scale_percent 同步
+    pub ui_scale_percent: AtomicI64,
 }
 
 /// 初始化应用数据目录；获取系统目录失败时退回到当前工作目录

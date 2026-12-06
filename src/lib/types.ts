@@ -198,6 +198,10 @@ export interface Settings {
   edgeSenseWidth: number
   /// P2 预留：边缘触发时序
   edgeTriggerDelayMs: number
+  /// 触发区垂直偏移百分比，负数上移，正数下移
+  edgeZoneOffsetPercent: number
+  /// 主窗口与触发区缩放百分比
+  uiScalePercent: number
   /// 本地习惯统计开关，默认关闭
   habitStatsEnabled: boolean
   /// 使用习惯提示开关，默认开启

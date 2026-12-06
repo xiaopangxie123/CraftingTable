@@ -96,6 +96,8 @@ pub fn run() {
                 next_temp_note_id: std::sync::atomic::AtomicI64::new(-1),
                 edge_sense_width: std::sync::atomic::AtomicI64::new(8),
                 edge_trigger_delay_ms: std::sync::atomic::AtomicI64::new(150),
+                edge_zone_offset_percent: std::sync::atomic::AtomicI64::new(0),
+                ui_scale_percent: std::sync::atomic::AtomicI64::new(100),
             };
             log::info!("数据目录：{}", app_state.storage.root.display());
             if let Err(err) = commands::autostart::sync_auto_start(&app_state) {
@@ -112,8 +114,8 @@ pub fn run() {
                     log::warn!("应用亚克力效果失败：{err}");
                 }
                 commands::window::round_window_corners(&main);
-                if let Err(err) = commands::window::dock_main(&main) {
-                    log::warn!("主窗口停靠失败：{err}");
+                if let Err(err) = commands::window::update_main_window_layout(app.handle()) {
+                    log::warn!("主窗口布局失败：{err}");
                 }
                 if let Err(err) = main.hide() {
                     log::warn!("隐藏主窗口失败：{err}");

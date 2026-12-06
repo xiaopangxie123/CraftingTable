@@ -388,6 +388,37 @@ button {
   margin-top: 8px;
 }
 
+.settings-slider-wrap {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
+}
+
+.settings-range {
+  flex: 0 1 160px;
+  width: 160px;
+  min-width: 80px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.settings-range:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.settings-slider-value {
+  flex: 0 0 auto;
+  min-width: 64px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  text-align: right;
+  white-space: nowrap;
+}
+
 .settings-label {
   flex: 0 0 auto;
   color: var(--text-secondary);

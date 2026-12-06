@@ -20,21 +20,58 @@ pub const DOCK_MARGIN: f64 = 16.0;
 /// 边缘感应参数缺省值，读取设置失败时回退
 const DEFAULT_EDGE_WIDTH: i64 = 8;
 const DEFAULT_EDGE_DELAY_MS: i64 = 150;
+const DEFAULT_EDGE_ZONE_OFFSET_PERCENT: i64 = 0;
+const DEFAULT_UI_SCALE_PERCENT: i64 = 100;
 
 /// 右侧触发区位于屏幕垂直中间，高度取工作区的一半并限制在合理范围
 const EDGE_ZONE_MIN_HEIGHT: f64 = 280.0;
 const EDGE_ZONE_MAX_HEIGHT: f64 = 640.0;
 
-/// 计算右侧触发区的逻辑高度
-pub fn edge_zone_height(work_height: f64) -> f64 {
-    (work_height * 0.5).clamp(EDGE_ZONE_MIN_HEIGHT, EDGE_ZONE_MAX_HEIGHT)
+/// 计算右侧触发区的逻辑高度；ui_scale 会同步放大或缩小触发区
+pub fn edge_zone_height(work_height: f64, ui_scale: f64) -> f64 {
+    let base = (work_height * 0.5).clamp(EDGE_ZONE_MIN_HEIGHT, EDGE_ZONE_MAX_HEIGHT);
+    (base * ui_scale).clamp(120.0, work_height * 0.9)
 }
 
 /// 触发区在屏幕上的物理上下边界（top 含、bottom 不含）
-pub fn edge_zone_vertical(area_y: i32, area_height: u32, scale: f64) -> (i32, i32) {
-    let zone_height = edge_zone_height(area_height as f64 / scale) * scale;
-    let top = area_y + ((area_height as f64 - zone_height) / 2.0).round() as i32;
-    (top, top + zone_height.round() as i32)
+pub fn edge_zone_vertical(
+    area_y: i32,
+    area_height: u32,
+    scale: f64,
+    offset_percent: i64,
+    ui_scale: f64,
+) -> (i32, i32) {
+    let work_height = area_height as f64 / scale;
+    let zone_height = (edge_zone_height(work_height, ui_scale) * scale).min(area_height as f64);
+    let center = area_y as f64
+        + area_height as f64 / 2.0
+        + area_height as f64 * (offset_percent as f64 / 100.0);
+    let min_top = area_y as f64;
+    let max_top = (area_y as f64 + area_height as f64 - zone_height).max(min_top);
+    let top = (center - zone_height / 2.0)
+        .round()
+        .clamp(min_top, max_top);
+    (top as i32, top as i32 + zone_height.round() as i32)
+}
+
+/// 当前设置下触发区的逻辑顶部与逻辑高度
+fn edge_zone_logical_bounds(
+    app: &AppHandle,
+    area_y: i32,
+    area_height: u32,
+    scale: f64,
+) -> (f64, f64) {
+    let state = app.state::<AppState>();
+    let ui_scale = state.ui_scale_percent.load(Ordering::SeqCst) as f64 / 100.0;
+    let offset = state.edge_zone_offset_percent.load(Ordering::SeqCst);
+    let work_height = area_height as f64 / scale;
+    let area_top = area_y as f64 / scale;
+    let height = edge_zone_height(work_height, ui_scale);
+    let y = area_top
+        + (work_height - height) / 2.0
+        + work_height * (offset as f64 / 100.0);
+    let max_y = (area_top + work_height - height).max(area_top);
+    (y.clamp(area_top, max_y), height)
 }
 
 const MAIN_WIDTH: f64 = 440.0;
@@ -86,6 +123,47 @@ pub fn dock_main(window: &WebviewWindow) -> tauri::Result<()> {
     let y = desired_y.clamp(origin_y, max_y.max(origin_y));
 
     window.set_position(PhysicalPosition::new(x as i32, y as i32))
+}
+
+/// 按界面缩放设置调整主窗口尺寸，并保持右侧停靠
+pub fn update_main_window_layout(app: &AppHandle) -> Result<(), String> {
+    let Some(window) = app.get_webview_window(MAIN_LABEL) else {
+        return Ok(());
+    };
+    let Some((origin, area, scale)) = work_area(&window) else {
+        return Ok(());
+    };
+
+    let ui_scale = app.state::<AppState>().ui_scale_percent.load(Ordering::SeqCst) as f64 / 100.0;
+    let margin = DOCK_MARGIN;
+    let max_width = (area.width as f64 / scale - margin * 2.0).max(320.0);
+    let max_height = (area.height as f64 / scale - 8.0).max(400.0);
+    let width = (MAIN_WIDTH * ui_scale).min(max_width);
+    let height = (MAIN_HEIGHT * ui_scale).min(max_height);
+
+    window
+        .set_size(LogicalSize::new(width, height))
+        .map_err(|err| format!("设置主窗口尺寸失败：{err}"))?;
+    // 同步缩放 WebView 内容，避免只放大窗口而界面元素不变
+    window
+        .set_zoom(ui_scale)
+        .map_err(|err| format!("设置主窗口缩放失败：{err}"))?;
+
+    let physical_width = (width * scale).round() as i64;
+    let physical_height = (height * scale).round() as i64;
+    let margin_px = (margin * scale).round() as i64;
+    let origin_x = origin.x as i64;
+    let origin_y = origin.y as i64;
+    let desired_x = origin_x + area.width as i64 - physical_width - margin_px;
+    let desired_y = origin_y + (area.height as i64 - physical_height) / 2;
+    let max_x = origin_x + area.width as i64 - physical_width;
+    let max_y = origin_y + area.height as i64 - physical_height;
+    let x = desired_x.clamp(origin_x, max_x.max(origin_x));
+    let y = desired_y.clamp(origin_y, max_y.max(origin_y));
+
+    window
+        .set_position(PhysicalPosition::new(x as i32, y as i32))
+        .map_err(|err| format!("设置主窗口位置失败：{err}"))
 }
 
 /// 无焦点显示窗口，避免抢占当前前台窗口的焦点
@@ -554,9 +632,9 @@ fn read_edge_int_setting(
     }
 }
 
-/// 从 settings 表载入边缘感应宽度与触发延迟到 AppState；读完立即释放数据库锁
+/// 从 settings 表载入边缘感应宽度、触发延迟与布局参数到 AppState
 pub fn load_edge_settings(app: &AppHandle) {
-    let (width, delay) = {
+    let (width, delay, offset, ui_scale) = {
         let app_state = app.state::<AppState>();
         let loaded = match app_state.db.lock() {
             Ok(conn) => (
@@ -568,10 +646,29 @@ pub fn load_edge_settings(app: &AppHandle) {
                     0,
                     2000,
                 ),
+                read_edge_int_setting(
+                    &conn,
+                    "edge_zone_offset_percent",
+                    DEFAULT_EDGE_ZONE_OFFSET_PERCENT,
+                    -40,
+                    40,
+                ),
+                read_edge_int_setting(
+                    &conn,
+                    "ui_scale_percent",
+                    DEFAULT_UI_SCALE_PERCENT,
+                    80,
+                    140,
+                ),
             ),
             Err(_) => {
                 log::warn!("读取边缘感应设置失败：数据库连接锁不可用，使用默认值");
-                (DEFAULT_EDGE_WIDTH, DEFAULT_EDGE_DELAY_MS)
+                (
+                    DEFAULT_EDGE_WIDTH,
+                    DEFAULT_EDGE_DELAY_MS,
+                    DEFAULT_EDGE_ZONE_OFFSET_PERCENT,
+                    DEFAULT_UI_SCALE_PERCENT,
+                )
             }
         };
         loaded
@@ -582,7 +679,15 @@ pub fn load_edge_settings(app: &AppHandle) {
     app_state
         .edge_trigger_delay_ms
         .store(delay, Ordering::SeqCst);
-    log::info!("边缘感应设置：宽度 {width}px，触发延迟 {delay}ms");
+    app_state
+        .edge_zone_offset_percent
+        .store(offset, Ordering::SeqCst);
+    app_state
+        .ui_scale_percent
+        .store(ui_scale, Ordering::SeqCst);
+    log::info!(
+        "边缘感应设置：宽度 {width}px，触发延迟 {delay}ms，垂直偏移 {offset}%，界面缩放 {ui_scale}%"
+    );
 }
 
 /// 按当前感应宽度与主显示器工作区重设感应窗口的位置和尺寸
@@ -601,9 +706,8 @@ pub fn update_sentinel_geometry(app: &AppHandle) -> Result<(), String> {
     let scale = monitor.scale_factor();
     let area = monitor.work_area();
     let width = app.state::<AppState>().edge_sense_width.load(Ordering::SeqCst) as f64;
-    let height = edge_zone_height(area.size.height as f64 / scale);
+    let (y, height) = edge_zone_logical_bounds(app, area.position.y, area.size.height, scale);
     let x = area.position.x as f64 / scale + area.size.width as f64 / scale - width;
-    let y = area.position.y as f64 / scale + (area.size.height as f64 / scale - height) / 2.0;
 
     sentinel
         .set_position(LogicalPosition::new(x, y))
@@ -671,9 +775,8 @@ pub fn create_sentinel(app: &AppHandle) -> Result<(), String> {
     let scale = monitor.scale_factor();
     let area = monitor.work_area();
     let width = app.state::<AppState>().edge_sense_width.load(Ordering::SeqCst) as f64;
-    let height = edge_zone_height(area.size.height as f64 / scale);
+    let (y, height) = edge_zone_logical_bounds(app, area.position.y, area.size.height, scale);
     let x = area.position.x as f64 / scale + area.size.width as f64 / scale - width;
-    let y = area.position.y as f64 / scale + (area.size.height as f64 / scale - height) / 2.0;
 
     let sentinel =
         WebviewWindowBuilder::new(app, SENTINEL_LABEL, WebviewUrl::App("sentinel.html".into()))

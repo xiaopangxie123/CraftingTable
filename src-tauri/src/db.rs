@@ -109,6 +109,11 @@ const MIGRATIONS: &[&str] = &[
     r#"
     INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_start', 'false');
     "#,
+    // v9：触发区上下位置与界面缩放
+    r#"
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('edge_zone_offset_percent', '0');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('ui_scale_percent', '100');
+    "#,
 ];
 
 /// 打开（或创建）数据库并执行迁移
@@ -159,7 +164,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let tags_column: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('notes') WHERE name = 'tags'",
@@ -191,7 +196,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let quick_actions_table: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'quick_actions'",

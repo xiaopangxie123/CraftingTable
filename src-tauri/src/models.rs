@@ -74,6 +74,10 @@ pub struct Settings {
     pub edge_sense_width: i64,
     /// 边缘触发延迟（毫秒）
     pub edge_trigger_delay_ms: i64,
+    /// 触发区相对屏幕垂直中心的偏移百分比，负数上移，正数下移
+    pub edge_zone_offset_percent: i64,
+    /// 主窗口与触发区缩放百分比，范围 80–140
+    pub ui_scale_percent: i64,
     /// 本地习惯统计开关
     pub habit_stats_enabled: bool,
     /// 习惯提示开关，默认开启
@@ -110,6 +114,8 @@ impl Default for Settings {
             share_permanent: false,
             edge_sense_width: 8,
             edge_trigger_delay_ms: 150,
+            edge_zone_offset_percent: 0,
+            ui_scale_percent: 100,
             habit_stats_enabled: false,
             habit_hint_enabled: true,
         }

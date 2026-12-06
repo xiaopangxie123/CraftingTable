@@ -21,6 +21,8 @@ const DEFAULT_SETTINGS: Settings = {
   sharePermanent: false,
   edgeSenseWidth: 8,
   edgeTriggerDelayMs: 150,
+  edgeZoneOffsetPercent: 0,
+  uiScalePercent: 100,
   habitStatsEnabled: false,
   habitHintEnabled: true,
 }

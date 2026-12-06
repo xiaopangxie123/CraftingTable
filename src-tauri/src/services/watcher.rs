@@ -211,6 +211,8 @@ fn check_edge_hover(
     let app_state = app.state::<AppState>();
     let sense_width = app_state.edge_sense_width.load(Ordering::SeqCst);
     let delay_ms = app_state.edge_trigger_delay_ms.load(Ordering::SeqCst);
+    let offset = app_state.edge_zone_offset_percent.load(Ordering::SeqCst);
+    let ui_scale = app_state.ui_scale_percent.load(Ordering::SeqCst) as f64 / 100.0;
 
     let edge = (sense_width as f64 * scale).round() as i32;
     let right = area_x + width as i32;
@@ -221,8 +223,9 @@ fn check_edge_hover(
         return;
     }
 
-    // 触发区只在屏幕右侧垂直中间的一段，避开滚动条等边缘操作
-    let (zone_top, zone_bottom) = edge_zone_vertical(area_y, height, scale);
+    // 触发区位于屏幕右侧的设定位置，避开滚动条等边缘操作
+    let (zone_top, zone_bottom) =
+        edge_zone_vertical(area_y, height, scale, offset, ui_scale);
     if cursor_y < zone_top || cursor_y >= zone_bottom {
         *hover_armed = true;
         *hover_started = None;
@@ -296,11 +299,14 @@ fn check_zone_hint(
     let should_show = if *armed && moved {
         let app_state = app.state::<AppState>();
         let sense_width = app_state.edge_sense_width.load(Ordering::SeqCst);
+        let offset = app_state.edge_zone_offset_percent.load(Ordering::SeqCst);
+        let ui_scale = app_state.ui_scale_percent.load(Ordering::SeqCst) as f64 / 100.0;
         match main_monitor_area(app) {
             Some((area_x, area_y, width, height, scale)) => {
                 let right = area_x + width as i32;
                 let edge = (sense_width as f64 * scale).round() as i32;
-                let (zone_top, zone_bottom) = edge_zone_vertical(area_y, height, scale);
+                let (zone_top, zone_bottom) =
+                    edge_zone_vertical(area_y, height, scale, offset, ui_scale);
                 // 触发区附近（右侧 120px、上下各 80px）即显示提示，方便拖拽进入
                 cursor_x >= right - edge - 120
                     && cursor_x <= right

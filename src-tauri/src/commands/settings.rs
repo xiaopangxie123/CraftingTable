@@ -178,6 +178,20 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         0,
         2000,
     )?;
+    let edge_zone_offset_percent = read_int_setting(
+        &conn,
+        "edge_zone_offset_percent",
+        defaults.edge_zone_offset_percent,
+        -40,
+        40,
+    )?;
+    let ui_scale_percent = read_int_setting(
+        &conn,
+        "ui_scale_percent",
+        defaults.ui_scale_percent,
+        80,
+        140,
+    )?;
     let habit_stats_enabled = read_bool_setting(
         &conn,
         "habit_stats_enabled",
@@ -204,6 +218,8 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         share_permanent,
         edge_sense_width,
         edge_trigger_delay_ms,
+        edge_zone_offset_percent,
+        ui_scale_percent,
         habit_stats_enabled,
         habit_hint_enabled,
     })
@@ -281,6 +297,14 @@ pub fn save_setting(
             Ok(delay) if (0..=2000).contains(&delay) => {}
             _ => return Err("边缘触发时序必须在 0 到 2000 毫秒之间".to_string()),
         },
+        "edge_zone_offset_percent" => match value.parse::<i64>() {
+            Ok(offset) if (-40..=40).contains(&offset) => {}
+            _ => return Err("触发区位置必须在 -40 到 40 之间".to_string()),
+        },
+        "ui_scale_percent" => match value.parse::<i64>() {
+            Ok(scale) if (80..=140).contains(&scale) => {}
+            _ => return Err("界面缩放必须在 80 到 140 之间".to_string()),
+        },
         _ => return Err(format!("不支持的设置项：{key}")),
     }
 
@@ -309,6 +333,23 @@ pub fn save_setting(
         }
         ("edge_trigger_delay_ms", Some(delay)) => {
             state.edge_trigger_delay_ms.store(delay, Ordering::SeqCst);
+        }
+        ("edge_zone_offset_percent", Some(offset)) => {
+            state
+                .edge_zone_offset_percent
+                .store(offset, Ordering::SeqCst);
+            if let Err(err) = crate::commands::window::update_sentinel_geometry(&app) {
+                log::warn!("调整触发区位置失败：{err}");
+            }
+        }
+        ("ui_scale_percent", Some(scale)) => {
+            state.ui_scale_percent.store(scale, Ordering::SeqCst);
+            if let Err(err) = crate::commands::window::update_main_window_layout(&app) {
+                log::warn!("调整主窗口缩放失败：{err}");
+            }
+            if let Err(err) = crate::commands::window::update_sentinel_geometry(&app) {
+                log::warn!("调整触发区缩放失败：{err}");
+            }
         }
         _ => {}
     }
