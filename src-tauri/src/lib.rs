@@ -83,6 +83,8 @@ pub fn run() {
                 Ok(storage) => storage,
                 Err(err) => return Err(startup_failed(app.handle(), &err)),
             };
+            // 上次迁移若选择删除旧数据，此时旧数据库已关闭，可以安全清理
+            state::process_cleanup(app.handle(), &storage.db);
             let conn = match db::open(&storage.db) {
                 Ok(conn) => conn,
                 Err(err) => return Err(startup_failed(app.handle(), &err)),
@@ -226,7 +228,10 @@ pub fn run() {
             commands::window::hide_main_window,
             commands::window::pin_main_window,
             commands::window::update_shortcut,
-            commands::window::tray_menu_action
+            commands::window::tray_menu_action,
+            commands::storage::get_storage_info,
+            commands::storage::migrate_storage,
+            commands::storage::restart_app
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

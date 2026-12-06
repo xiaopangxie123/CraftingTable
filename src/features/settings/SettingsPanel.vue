@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
+import { open } from '@tauri-apps/plugin-dialog'
 import {
   aiTestConnection,
   clearHabitStats,
   createMacro,
   deleteMacro,
   getHabitSummary,
+  getStorageInfo,
   listMacros,
+  migrateStorage,
+  restartApp,
   runMacro,
   saveSetting,
   setAutoStart,
@@ -21,6 +25,7 @@ import type {
   Macro,
   MacroAction,
   MacroActionType,
+  StorageInfo,
   Theme,
 } from '../../lib/types'
 import { useSettingsStore } from '../../stores/settings'
@@ -98,6 +103,81 @@ async function onAutoStartChange(event: Event) {
     )
   } finally {
     savingAutoStart.value = false
+  }
+}
+
+/* ---------- 数据存储目录 ---------- */
+
+const storageInfo = ref<StorageInfo | null>(null)
+const storageError = ref('')
+const storageBusy = ref(false)
+const pendingStoragePath = ref('')
+const deleteOldStorage = ref(false)
+
+async function loadStorageInfo() {
+  try {
+    storageInfo.value = await getStorageInfo()
+  } catch (error) {
+    storageError.value = errorText(
+      error,
+      t('读取数据目录失败', 'Failed to load data folder'),
+    )
+    console.warn('[settings] 读取数据目录失败', error)
+  }
+}
+
+async function chooseStorageFolder() {
+  if (storageBusy.value) {
+    return
+  }
+  storageError.value = ''
+  try {
+    const picked = await open({
+      directory: true,
+      multiple: false,
+      title: t('选择新的数据目录', 'Choose a new data folder'),
+    })
+    if (typeof picked === 'string' && picked.trim()) {
+      pendingStoragePath.value = picked
+      deleteOldStorage.value = false
+    }
+  } catch (error) {
+    storageError.value = errorText(
+      error,
+      t('打开目录选择器失败', 'Failed to open the folder picker'),
+    )
+  }
+}
+
+function cancelStorageMigration() {
+  if (storageBusy.value) {
+    return
+  }
+  pendingStoragePath.value = ''
+  deleteOldStorage.value = false
+  storageError.value = ''
+}
+
+async function confirmStorageMigration() {
+  if (storageBusy.value || !pendingStoragePath.value) {
+    return
+  }
+  storageBusy.value = true
+  storageError.value = ''
+  try {
+    await migrateStorage(pendingStoragePath.value, deleteOldStorage.value)
+    pendingStoragePath.value = ''
+    deleteOldStorage.value = false
+    // 迁移成功后由后端异步重启应用，让新目录生效
+    await restartApp()
+  } catch (error) {
+    storageError.value = errorText(
+      error,
+      t('迁移数据失败', 'Failed to migrate data'),
+    )
+    console.warn('[settings] 迁移数据失败', error)
+  } finally {
+    storageBusy.value = false
   }
 }
 
@@ -245,6 +325,7 @@ watch(
   (open) => {
     if (open) {
       void loadMacros()
+      void loadStorageInfo()
     } else {
       stopRecording()
       stopMacroRecording()
@@ -1439,6 +1520,96 @@ async function confirmClearHabitStats() {
 
         <section class="settings-section">
           <h3 class="settings-section-title">
+            {{ t('数据存储', 'Data storage') }}
+          </h3>
+          <div class="settings-row storage-path-row">
+            <span class="settings-label">{{ t('数据目录', 'Data folder') }}</span>
+            <span
+              class="storage-path"
+              :title="storageInfo?.currentPath ?? ''"
+            >
+              {{ storageInfo?.currentPath || t('读取中…', 'Loading…') }}
+            </span>
+          </div>
+          <div class="settings-row">
+            <span class="settings-label">{{ t('更改位置', 'Change location') }}</span>
+            <button
+              type="button"
+              class="settings-action"
+              :disabled="storageBusy"
+              @click="chooseStorageFolder"
+            >
+              {{ t('选择目录…', 'Choose folder…') }}
+            </button>
+          </div>
+
+          <div
+            v-if="pendingStoragePath"
+            class="storage-confirm"
+          >
+            <p class="storage-target">
+              {{ t('将迁移到：{path}', 'Migrate to: {path}', { path: pendingStoragePath }) }}
+            </p>
+            <label class="storage-delete-option">
+              <input
+                v-model="deleteOldStorage"
+                class="settings-toggle"
+                type="checkbox"
+                :disabled="storageBusy"
+              >
+              <span>{{ t('迁移成功后删除旧数据', 'Delete old data after migration') }}</span>
+            </label>
+            <p class="settings-hint storage-confirm-hint">
+              {{
+                deleteOldStorage
+                  ? t(
+                      '应用会自动重启；旧数据库文件会在下次启动时删除。',
+                      'The app restarts automatically; old database files are removed on the next launch.',
+                    )
+                  : t(
+                      '应用会自动重启；旧数据保留在原位置作为备份。',
+                      'The app restarts automatically; old data stays in place as a backup.',
+                    )
+              }}
+            </p>
+            <div class="macro-editor-footer">
+              <button
+                type="button"
+                class="settings-action"
+                :disabled="storageBusy"
+                @click="cancelStorageMigration"
+              >
+                {{ t('取消', 'Cancel') }}
+              </button>
+              <button
+                type="button"
+                class="settings-action primary"
+                :disabled="storageBusy"
+                @click="confirmStorageMigration"
+              >
+                {{ storageBusy ? t('迁移中…', 'Migrating…') : t('开始迁移', 'Migrate now') }}
+              </button>
+            </div>
+          </div>
+
+          <p
+            v-if="storageError"
+            class="settings-error"
+          >
+            {{ storageError }}
+          </p>
+          <p class="settings-hint">
+            {{
+              t(
+                '便签、剪贴板、设置等本地数据保存在该目录；已索引的原始文件不会被移动。存在临时便签时无法迁移。',
+                'Local data such as notes, clipboard history, and settings is stored here. Indexed source files are not moved. Migration is blocked while temporary notes exist.',
+              )
+            }}
+          </p>
+        </section>
+
+        <section class="settings-section">
+          <h3 class="settings-section-title">
             {{ t('边缘触发', 'Edge trigger') }}
           </h3>
           <div class="settings-row">
@@ -2387,6 +2558,50 @@ async function confirmClearHabitStats() {
 </template>
 
 <style scoped>
+.storage-path-row {
+  align-items: flex-start;
+}
+
+.storage-path {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: right;
+  word-break: break-all;
+}
+
+.storage-confirm {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--divider);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.storage-target {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.storage-delete-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.storage-confirm-hint {
+  margin-top: 6px;
+}
+
 .habit-summary {
   margin-top: 10px;
   padding-top: 10px;

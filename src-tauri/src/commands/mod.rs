@@ -10,4 +10,5 @@ pub mod quick_actions;
 pub mod share;
 pub mod settings;
 pub mod shutdown;
+pub mod storage;
 pub mod window;

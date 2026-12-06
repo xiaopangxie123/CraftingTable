@@ -215,6 +215,13 @@ export interface Settings {
   habitHintEnabled: boolean
 }
 
+/// 本地数据目录信息
+export interface StorageInfo {
+  currentPath: string
+  defaultPath: string
+  isCustom: boolean
+}
+
 /// 近 30 天本地习惯摘要（Rust 侧 serde camelCase）
 export interface HabitSummary {
   eventCount: number

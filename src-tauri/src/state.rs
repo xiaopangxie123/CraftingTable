@@ -1,11 +1,30 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize};
 use std::sync::Mutex;
 
+use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
 use crate::models::TempNote;
+
+/// 数据目录配置文件；始终放在默认应用数据目录，避免跟随数据库移动后丢失
+const STORAGE_CONFIG_FILE: &str = "storage.json";
+/// 待删除的旧数据文件清单；下次启动时旧数据库已关闭，可以安全删除
+const STORAGE_CLEANUP_FILE: &str = "storage-cleanup.json";
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StorageConfig {
+    root: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CleanupConfig {
+    files: Vec<String>,
+}
 
 /// 应用数据目录布局，后续 notes/files/clipboard 模块共用
 pub struct StoragePaths {
@@ -77,27 +96,176 @@ pub struct AppState {
     pub ui_scale_percent: AtomicI64,
 }
 
-/// 初始化应用数据目录；获取系统目录失败时退回到当前工作目录
-pub fn init_storage(app: &tauri::AppHandle) -> Result<StoragePaths, String> {
-    let root = app.path().app_data_dir().unwrap_or_else(|err| {
+/// 默认数据目录；获取系统目录失败时退回到当前工作目录
+pub fn default_root(app: &tauri::AppHandle) -> PathBuf {
+    app.path().app_data_dir().unwrap_or_else(|err| {
         log::warn!("无法获取应用数据目录（{err}），退回当前工作目录");
         std::env::current_dir()
             .unwrap_or_default()
             .join("craftingtable-data")
-    });
+    })
+}
 
-    let storage = StoragePaths {
+/// 数据目录配置文件的固定位置，位于默认应用数据目录
+fn config_path(app: &tauri::AppHandle) -> PathBuf {
+    default_root(app).join(STORAGE_CONFIG_FILE)
+}
+
+/// 读取用户自定义的数据目录；文件缺失、格式错误或路径非绝对路径时忽略
+fn read_custom_root(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let path = config_path(app);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            log::warn!("读取数据目录配置 {} 失败：{err}", path.display());
+            return None;
+        }
+    };
+
+    match serde_json::from_str::<StorageConfig>(&text) {
+        Ok(config) => {
+            let root = PathBuf::from(config.root);
+            if root.is_absolute() {
+                Some(root)
+            } else {
+                log::warn!("数据目录配置不是绝对路径，已忽略：{}", root.display());
+                None
+            }
+        }
+        Err(err) => {
+            log::warn!("解析数据目录配置失败：{err}");
+            None
+        }
+    }
+}
+
+/// 将数据目录写入配置；先写临时文件再替换，避免中途失败留下半个 JSON
+pub fn write_custom_root(app: &tauri::AppHandle, root: &Path) -> Result<(), String> {
+    let path = config_path(app);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("创建配置目录 {} 失败：{err}", parent.display()))?;
+    }
+
+    let content = serde_json::to_string_pretty(&StorageConfig {
+        root: root.to_string_lossy().into_owned(),
+    })
+    .map_err(|err| format!("序列化数据目录配置失败：{err}"))?;
+
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, content)
+        .map_err(|err| format!("写入数据目录配置 {} 失败：{err}", temp.display()))?;
+    fs::rename(&temp, &path).map_err(|err| {
+        let _ = fs::remove_file(&temp);
+        format!("保存数据目录配置 {} 失败：{err}", path.display())
+    })
+}
+
+/// 旧数据清理清单位置，与数据目录配置放在一起
+fn cleanup_path(app: &tauri::AppHandle) -> PathBuf {
+    default_root(app).join(STORAGE_CLEANUP_FILE)
+}
+
+/// 记录迁移后需要删除的旧文件；实际删除推迟到下次启动
+pub fn write_cleanup_files(app: &tauri::AppHandle, paths: &[PathBuf]) -> Result<(), String> {
+    let path = cleanup_path(app);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("创建配置目录 {} 失败：{err}", parent.display()))?;
+    }
+
+    let content = serde_json::to_string_pretty(&CleanupConfig {
+        files: paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+    })
+    .map_err(|err| format!("序列化旧数据清单失败：{err}"))?;
+
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, content)
+        .map_err(|err| format!("写入旧数据清单 {} 失败：{err}", temp.display()))?;
+    fs::rename(&temp, &path).map_err(|err| {
+        let _ = fs::remove_file(&temp);
+        format!("保存旧数据清单 {} 失败：{err}", path.display())
+    })
+}
+
+/// 启动时执行上次迁移留下的清理任务；active_db 对应的文件永远不会被删除
+pub fn process_cleanup(app: &tauri::AppHandle, active_db: &Path) {
+    let path = cleanup_path(app);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+        Err(err) => {
+            log::warn!("读取旧数据清单失败：{err}");
+            return;
+        }
+    };
+
+    let files = match serde_json::from_str::<CleanupConfig>(&text) {
+        Ok(config) => config.files,
+        Err(err) => {
+            log::warn!("解析旧数据清单失败：{err}");
+            let _ = fs::remove_file(&path);
+            return;
+        }
+    };
+
+    let active = active_db.to_string_lossy().to_lowercase();
+    for file in files {
+        let candidate = PathBuf::from(&file);
+        // 同时保护当前数据库的 -wal / -shm 附属文件
+        if candidate.to_string_lossy().to_lowercase().starts_with(&active) {
+            log::warn!("跳过删除当前数据库：{}", candidate.display());
+            continue;
+        }
+        match fs::remove_file(&candidate) {
+            Ok(()) => log::info!("已删除旧数据文件：{}", candidate.display()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => log::warn!("删除旧数据文件 {} 失败：{err}", candidate.display()),
+        }
+    }
+    let _ = fs::remove_file(&path);
+}
+
+fn build_storage(root: PathBuf) -> StoragePaths {
+    StoragePaths {
         files: root.join("files"),
         trash: root.join("trash"),
         logs: root.join("logs"),
         db: root.join("craftingtable.db"),
         root,
-    };
+    }
+}
 
+fn ensure_dirs(storage: &StoragePaths) -> Result<(), String> {
     for dir in [&storage.root, &storage.files, &storage.trash, &storage.logs] {
-        std::fs::create_dir_all(dir)
+        fs::create_dir_all(dir)
             .map_err(|err| format!("创建目录 {} 失败：{err}", dir.display()))?;
     }
+    Ok(())
+}
 
+/// 初始化应用数据目录；优先使用配置中的自定义目录，不可用时回退默认目录
+pub fn init_storage(app: &tauri::AppHandle) -> Result<StoragePaths, String> {
+    let default_root = default_root(app);
+
+    if let Some(custom_root) = read_custom_root(app) {
+        let storage = build_storage(custom_root);
+        match ensure_dirs(&storage) {
+            Ok(()) => {
+                log::info!("使用自定义数据目录：{}", storage.root.display());
+                return Ok(storage);
+            }
+            Err(err) => {
+                log::error!("自定义数据目录不可用，回退默认目录：{err}");
+            }
+        }
+    }
+
+    let storage = build_storage(default_root);
+    ensure_dirs(&storage)?;
     Ok(storage)
 }

@@ -14,6 +14,7 @@ import type {
   QuickActionType,
   Settings,
   ShareInfo,
+  StorageInfo,
   TempFile,
   TempNote,
 } from './types'
@@ -328,4 +329,21 @@ export function getHabitSummary(): Promise<HabitSummary> {
 
 export function clearHabitStats(): Promise<void> {
   return invokeCommand<void>('clear_habit_stats')
+}
+
+/// 当前与默认数据目录信息
+export function getStorageInfo(): Promise<StorageInfo> {
+  return invokeCommand<StorageInfo>('get_storage_info')
+}
+
+/// 将数据库迁移到新目录，成功后由调用方重启应用
+export function migrateStorage(
+  target: string,
+  deleteOld: boolean,
+): Promise<void> {
+  return invokeCommand<void>('migrate_storage', { target, deleteOld })
+}
+
+export function restartApp(): Promise<void> {
+  return invokeCommand<void>('restart_app')
 }
