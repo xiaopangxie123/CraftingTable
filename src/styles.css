@@ -382,6 +382,41 @@ button {
   font-weight: 600;
 }
 
+/* 设置分类导航：固定在外壳内，内容区单独滚动 */
+.settings-categories {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.settings-category-btn {
+  flex: 1;
+  height: 26px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.settings-category-btn:hover {
+  background: var(--surface-hover);
+}
+
+.settings-category-btn.active {
+  background: var(--surface-active);
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .settings-body {
   display: flex;
   flex: 1;

@@ -34,6 +34,16 @@ import { useUiStore } from '../../stores/ui'
 const uiStore = useUiStore()
 const settingsStore = useSettingsStore()
 
+/// 设置分类：把长列表拆成四组，避免所有设置堆在一起
+type SettingsCategory = 'general' | 'interaction' | 'features' | 'data'
+
+const settingsCategory = ref<SettingsCategory>('general')
+const settingsBody = ref<HTMLElement | null>(null)
+
+watch(settingsCategory, () => {
+  settingsBody.value?.scrollTo({ top: 0 })
+})
+
 const themeError = ref('')
 const accentError = ref('')
 const languageError = ref('')
@@ -1440,8 +1450,56 @@ async function confirmClearHabitStats() {
         </button>
       </header>
 
-      <div class="settings-body">
-        <section class="settings-section">
+      <nav
+        class="settings-categories"
+        :aria-label="t('设置分类', 'Settings categories')"
+      >
+        <button
+          type="button"
+          class="settings-category-btn"
+          :class="{ active: settingsCategory === 'general' }"
+          :aria-pressed="settingsCategory === 'general'"
+          @click="settingsCategory = 'general'"
+        >
+          {{ t('常规', 'General') }}
+        </button>
+        <button
+          type="button"
+          class="settings-category-btn"
+          :class="{ active: settingsCategory === 'interaction' }"
+          :aria-pressed="settingsCategory === 'interaction'"
+          @click="settingsCategory = 'interaction'"
+        >
+          {{ t('交互', 'Interaction') }}
+        </button>
+        <button
+          type="button"
+          class="settings-category-btn"
+          :class="{ active: settingsCategory === 'features' }"
+          :aria-pressed="settingsCategory === 'features'"
+          @click="settingsCategory = 'features'"
+        >
+          {{ t('功能', 'Features') }}
+        </button>
+        <button
+          type="button"
+          class="settings-category-btn"
+          :class="{ active: settingsCategory === 'data' }"
+          :aria-pressed="settingsCategory === 'data'"
+          @click="settingsCategory = 'data'"
+        >
+          {{ t('数据', 'Data') }}
+        </button>
+      </nav>
+
+      <div
+        ref="settingsBody"
+        class="settings-body"
+      >
+        <section
+          v-if="settingsCategory === 'general'"
+          class="settings-section"
+        >
           <h3 class="settings-section-title">
             {{ t('语言', 'Language') }}
           </h3>
@@ -1474,7 +1532,10 @@ async function confirmClearHabitStats() {
           </p>
         </section>
 
-        <section class="settings-section">
+        <section
+          v-if="settingsCategory === 'general'"
+          class="settings-section"
+        >
           <h3 class="settings-section-title">
             {{ t('快捷键', 'Shortcut') }}
           </h3>
@@ -1511,7 +1572,10 @@ async function confirmClearHabitStats() {
           </p>
         </section>
 
-        <section class="settings-section">
+        <section
+          v-if="settingsCategory === 'general'"
+          class="settings-section"
+        >
           <h3 class="settings-section-title">
             {{ t('启动', 'Startup') }}
           </h3>
@@ -1547,7 +1611,10 @@ async function confirmClearHabitStats() {
           </p>
         </section>
 
-        <section class="settings-section">
+        <section
+          v-if="settingsCategory === 'general'"
+          class="settings-section"
+        >
           <h3 class="settings-section-title">
             {{ t('更新', 'Updates') }}
           </h3>
@@ -1583,7 +1650,10 @@ async function confirmClearHabitStats() {
           </p>
         </section>
 
-        <section class="settings-section">
+        <section
+          v-if="settingsCategory === 'data'"
+          class="settings-section"
+        >
           <h3 class="settings-section-title">
             {{ t('数据存储', 'Data storage') }}
           </h3>
@@ -1673,7 +1743,10 @@ async function confirmClearHabitStats() {
           </p>
         </section>
 
-        <section class="settings-section">
+        <section
+          v-if="settingsCategory === 'interaction'"
+          class="settings-section"
+        >
           <h3 class="settings-section-title">
             {{ t('边缘触发', 'Edge trigger') }}
           </h3>
@@ -1795,7 +1868,10 @@ async function confirmClearHabitStats() {
           </p>
         </section>
 
-        <section class="settings-section">
+        <section
+          v-if="settingsCategory === 'interaction'"
+          class="settings-section"
+        >
           <h3 class="settings-section-title">
             {{ t('剪贴板', 'Clipboard') }}
           </h3>
@@ -1843,7 +1919,10 @@ async function confirmClearHabitStats() {
           </p>
         </section>
 
-        <section class="settings-section">
+        <section
+          v-if="settingsCategory === 'features'"
+          class="settings-section"
+        >
           <h3 class="settings-section-title">
             {{ t('AI 整理', 'AI organize') }}
           </h3>
@@ -1955,7 +2034,10 @@ async function confirmClearHabitStats() {
           </p>
         </section>
 
-        <section class="settings-section">
+        <section
+          v-if="settingsCategory === 'features'"
+          class="settings-section"
+        >
           <div class="macros-header">
             <h3 class="settings-section-title">
               {{ t('宏', 'Macros') }}
@@ -2279,7 +2361,10 @@ async function confirmClearHabitStats() {
           </p>
         </section>
 
-        <section class="settings-section">
+        <section
+          v-if="settingsCategory === 'features'"
+          class="settings-section"
+        >
           <h3 class="settings-section-title">
             {{ t('局域网共享', 'LAN sharing') }}
           </h3>
@@ -2415,7 +2500,10 @@ async function confirmClearHabitStats() {
           </p>
         </section>
 
-        <section class="settings-section">
+        <section
+          v-if="settingsCategory === 'data'"
+          class="settings-section"
+        >
           <h3 class="settings-section-title">
             {{ t('使用习惯', 'Usage habits') }}
           </h3>
@@ -2542,7 +2630,10 @@ async function confirmClearHabitStats() {
           </p>
         </section>
 
-        <section class="settings-section">
+        <section
+          v-if="settingsCategory === 'general'"
+          class="settings-section"
+        >
           <h3 class="settings-section-title">
             {{ t('外观主题', 'Appearance') }}
           </h3>
