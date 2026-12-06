@@ -161,6 +161,8 @@ export interface ShareFileLink {
   name: string
   url: string
   used: boolean
+  /// 单个文件的过期时间；0 表示永久有效
+  expiresAt: number
 }
 
 /// 当前分享会话；active 为 false 时不返回

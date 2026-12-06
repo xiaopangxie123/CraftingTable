@@ -68,6 +68,12 @@ const shareRefreshing = ref(false)
 const shareError = ref('')
 const copiedShareUrl = ref('')
 let copiedTimer: number | null = null
+/// 单文件分享的有效期选择
+const shareDurationOpen = ref(false)
+const shareDurationFile = ref<TempFile | null>(null)
+const shareMinutes = ref(30)
+const sharePermanent = ref(false)
+const shareDurationError = ref('')
 
 const totalSize = computed(() =>
   files.value.reduce((sum, file) => sum + file.size, 0),
@@ -291,9 +297,23 @@ function formatShareExpiry(timestamp: number): string {
     return '永久有效'
   }
   const date = new Date(timestamp)
+  const now = new Date()
   const hours = String(date.getHours()).padStart(2, '0')
   const minutes = String(date.getMinutes()).padStart(2, '0')
-  return `${hours}:${minutes}`
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  if (sameDay) {
+    return `${hours}:${minutes}`
+  }
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${month}-${day} ${hours}:${minutes}`
+}
+
+function isShareFileExpired(expiresAt: number): boolean {
+  return expiresAt > 0 && Date.now() >= expiresAt
 }
 
 async function refreshShareStatus() {
@@ -326,22 +346,55 @@ async function openShare() {
   }
 }
 
-/// 单独分享一个文件；已有分享会话时追加到同一会话，旧链接保持有效
-async function shareSingle(file: TempFile) {
-  if (file.isDir) {
+/// 单独分享一个文件：先选择该文件的有效期，再启动/追加到分享会话
+function shareSingle(file: TempFile) {
+  if (file.isDir || shareLoading.value) {
     return
   }
-  shareError.value = ''
-  shareOpen.value = true
+  shareDurationFile.value = file
+  shareMinutes.value = settingsStore.settings.shareTtlMinutes || 30
+  sharePermanent.value = settingsStore.settings.sharePermanent
+  shareDurationError.value = ''
+  shareOpen.value = false
+  shareDurationOpen.value = true
+}
+
+function closeShareDuration() {
   if (shareLoading.value) {
+    return
+  }
+  shareDurationOpen.value = false
+  shareDurationFile.value = null
+  shareDurationError.value = ''
+  if (shareInfo.value) {
+    shareOpen.value = true
+  }
+}
+
+async function startSingleShare() {
+  const file = shareDurationFile.value
+  if (!file) {
+    return
+  }
+
+  const minutes = Math.round(Number(shareMinutes.value))
+  if (!sharePermanent.value && (!Number.isFinite(minutes) || minutes < 1 || minutes > 1440)) {
+    shareDurationError.value = '有效期需在 1–1440 分钟之间，或选择永久有效'
     return
   }
 
   shareLoading.value = true
+  shareDurationError.value = ''
   try {
-    shareInfo.value = await startShare([file.id])
+    shareInfo.value = await startShare(
+      [file.id],
+      sharePermanent.value ? 0 : minutes,
+    )
+    shareDurationOpen.value = false
+    shareDurationFile.value = null
+    shareOpen.value = true
   } catch (error) {
-    shareError.value = error instanceof Error ? error.message : String(error)
+    shareDurationError.value = error instanceof Error ? error.message : String(error)
     console.warn('[files] 单独分享失败', error)
   } finally {
     shareLoading.value = false
@@ -910,6 +963,82 @@ onUnmounted(() => {
     </div>
 
     <div
+      v-if="shareDurationOpen"
+      class="clear-overlay"
+    >
+      <div
+        class="share-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label="设置文件分享时长"
+      >
+        <p class="clear-title">
+          分享文件
+        </p>
+        <p
+          class="share-file-target"
+          :title="shareDurationFile?.name"
+        >
+          {{ shareDurationFile?.name }}
+        </p>
+        <div class="share-duration-row">
+          <label for="share-minutes">有效期</label>
+          <input
+            id="share-minutes"
+            v-model.number="shareMinutes"
+            class="share-duration-input"
+            type="number"
+            min="1"
+            max="1440"
+            :disabled="sharePermanent || shareLoading"
+          >
+          <span>分钟</span>
+        </div>
+        <label class="share-duration-check">
+          <input
+            v-model="sharePermanent"
+            type="checkbox"
+            :disabled="shareLoading"
+          >
+          永久有效
+        </label>
+        <p class="clear-hint">
+          仅影响这一个文件；已有分享中的其他文件链接保持不变。
+        </p>
+        <p
+          v-if="shareDurationError"
+          class="share-error"
+        >
+          {{ shareDurationError }}
+        </p>
+        <p
+          v-if="shareLoading"
+          class="clear-hint"
+        >
+          正在启动分享服务…
+        </p>
+        <div class="clear-actions">
+          <button
+            type="button"
+            class="plain-btn"
+            :disabled="shareLoading"
+            @click="closeShareDuration"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="plain-btn"
+            :disabled="shareLoading"
+            @click="startSingleShare"
+          >
+            {{ shareLoading ? '处理中…' : '开始分享' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div
       v-if="shareOpen"
       class="clear-overlay"
     >
@@ -940,9 +1069,7 @@ onUnmounted(() => {
             {{ shareInfo.url }}
           </p>
           <p class="clear-hint">
-            {{ shareInfo.expiresAt > 0
-              ? `有效期至 ${formatShareExpiry(shareInfo.expiresAt)}，到期自动失效`
-              : '永久有效，直到手动停止分享' }}
+            每个文件按各自有效期失效；追加新文件不会影响其他文件的链接。
           </p>
           <div class="share-files">
             <div
@@ -950,12 +1077,23 @@ onUnmounted(() => {
               :key="file.id"
               class="share-file"
             >
+              <div class="share-file-main">
+                <span
+                  class="share-file-name"
+                  :title="file.name"
+                >{{ file.name }}</span>
+                <span class="share-file-expiry">
+                  {{ file.expiresAt > 0
+                    ? `有效期至 ${formatShareExpiry(file.expiresAt)}`
+                    : '永久有效' }}
+                </span>
+              </div>
               <span
-                class="share-file-name"
-                :title="file.name"
-              >{{ file.name }}</span>
+                v-if="isShareFileExpired(file.expiresAt)"
+                class="share-used"
+              >已过期</span>
               <span
-                v-if="file.used"
+                v-else-if="file.used"
                 class="share-used"
               >已使用</span>
               <button
@@ -1476,14 +1614,69 @@ onUnmounted(() => {
   border-top: 1px solid var(--divider);
 }
 
-.share-file-name {
+.share-file-main {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.share-file-name {
   min-width: 0;
   overflow: hidden;
   color: var(--text-primary);
   font-size: 11px;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.share-file-expiry {
+  color: var(--text-muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.share-file-target {
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.share-duration-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 8px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.share-duration-input {
+  width: 82px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-primary);
+  font-size: 11.5px;
+}
+
+.share-duration-input:disabled {
+  opacity: 0.45;
+}
+
+.share-duration-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
 }
 
 .share-used {

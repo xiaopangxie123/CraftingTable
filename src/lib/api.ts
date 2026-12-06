@@ -198,8 +198,11 @@ export function aiApplyMerge(
 }
 
 /// 启动局域网分享；仅支持文件，文件夹会被跳过
-export function startShare(fileIds: number[]): Promise<ShareInfo> {
-  return invokeCommand<ShareInfo>('start_share', { fileIds })
+export function startShare(fileIds: number[], ttlMinutes?: number): Promise<ShareInfo> {
+  return invokeCommand<ShareInfo>('start_share', {
+    fileIds,
+    ttlMinutes: ttlMinutes ?? null,
+  })
 }
 
 export function stopShare(): Promise<void> {

@@ -49,13 +49,13 @@ struct ShareEntry {
     path: PathBuf,
     token: String,
     used: bool,
+    /// 单个文件的过期时间；0 表示永久有效
+    expires_at: i64,
 }
 
 #[derive(Clone)]
 struct ShareContext {
     session_token: Arc<String>,
-    /// 0 表示永久有效
-    expires_at: i64,
     one_time: bool,
     files: Arc<StdMutex<Vec<ShareEntry>>>,
     app: AppHandle,
@@ -68,6 +68,8 @@ pub struct ShareFileLink {
     pub name: String,
     pub url: String,
     pub used: bool,
+    /// 单个文件的过期时间；0 表示永久有效
+    pub expires_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,6 +88,37 @@ fn now_millis() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as i64)
         .unwrap_or_default()
+}
+
+fn entry_is_live(entry: &ShareEntry, now: i64) -> bool {
+    entry.expires_at == 0 || now < entry.expires_at
+}
+
+fn has_live_entries(entries: &[ShareEntry], now: i64) -> bool {
+    entries.iter().any(|entry| entry_is_live(entry, now))
+}
+
+/// 会话整体有效期：任一文件永久则返回 0，否则取最晚的文件过期时间
+fn session_expiry(entries: &[ShareEntry]) -> i64 {
+    if entries.iter().any(|entry| entry.expires_at == 0) {
+        0
+    } else {
+        entries
+            .iter()
+            .map(|entry| entry.expires_at)
+            .max()
+            .unwrap_or_default()
+    }
+}
+
+fn file_link(base_url: &str, session_token: &str, entry: &ShareEntry) -> ShareFileLink {
+    ShareFileLink {
+        id: entry.id,
+        name: entry.name.clone(),
+        url: format!("{base_url}/s/{session_token}/{}", entry.token),
+        used: entry.used,
+        expires_at: entry.expires_at,
+    }
 }
 
 fn read_int_setting(conn: &Connection, key: &str, default: i64) -> i64 {
@@ -167,17 +200,18 @@ async fn download_handler(
     if session != *ctx.session_token {
         return (StatusCode::NOT_FOUND, "链接无效").into_response();
     }
-    if ctx.expires_at > 0 && now_millis() >= ctx.expires_at {
-        return (StatusCode::GONE, "分享已过期").into_response();
-    }
 
     let (path, name) = {
         let Ok(mut files) = ctx.files.lock() else {
             return (StatusCode::INTERNAL_SERVER_ERROR, "内部错误").into_response();
         };
+        let now = now_millis();
         let Some(entry) = files.iter_mut().find(|entry| entry.token == file_token) else {
             return (StatusCode::NOT_FOUND, "链接无效").into_response();
         };
+        if entry.expires_at > 0 && now >= entry.expires_at {
+            return (StatusCode::GONE, "文件分享已过期").into_response();
+        }
         if ctx.one_time && entry.used {
             return (StatusCode::GONE, "该链接已使用").into_response();
         }
@@ -224,9 +258,16 @@ async fn download_handler(
 #[tauri::command]
 pub async fn start_share(
     file_ids: Vec<i64>,
+    ttl_minutes: Option<i64>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ShareInfo, String> {
+    if let Some(minutes) = ttl_minutes {
+        if minutes != 0 && !(1..=1440).contains(&minutes) {
+            return Err("分享时长需在 1–1440 分钟之间，或选择永久有效".to_string());
+        }
+    }
+
     let mut unique = Vec::with_capacity(file_ids.len());
     for id in file_ids {
         if !unique.contains(&id) {
@@ -237,13 +278,13 @@ pub async fn start_share(
         return Err("请先选择要分享的文件".to_string());
     }
 
-    let (port, ttl_minutes, one_time, permanent, records) = {
+    let (port, default_ttl_minutes, one_time, permanent, records) = {
         let conn = state
             .db
             .lock()
             .map_err(|_| "数据库连接锁不可用".to_string())?;
         let port = read_int_setting(&conn, "share_port", 8787).clamp(1024, 65535) as u16;
-        let ttl_minutes = read_int_setting(&conn, "share_ttl_minutes", 30).clamp(1, 1440);
+        let default_ttl_minutes = read_int_setting(&conn, "share_ttl_minutes", 30).clamp(1, 1440);
         let one_time = read_bool_setting(&conn, "share_one_time", true);
         let permanent = read_bool_setting(&conn, "share_permanent", false);
 
@@ -267,7 +308,25 @@ pub async fn start_share(
                 records.push(record);
             }
         }
-        (port, ttl_minutes, one_time, permanent, records)
+        (
+            port,
+            default_ttl_minutes,
+            one_time,
+            permanent,
+            records,
+        )
+    };
+
+    let now = now_millis();
+    let default_expires_at = if permanent {
+        0
+    } else {
+        now + default_ttl_minutes * 60_000
+    };
+    let entry_expires_at = match ttl_minutes {
+        Some(0) => 0,
+        Some(minutes) => now + minutes * 60_000,
+        None => default_expires_at,
     };
 
     let mut entries = Vec::new();
@@ -292,6 +351,7 @@ pub async fn start_share(
             path: canonical,
             token: random_token(),
             used: false,
+            expires_at: entry_expires_at,
         });
     }
 
@@ -310,12 +370,11 @@ pub async fn start_share(
     {
         let mut guard = lock_state();
         if let Some(running) = guard.as_mut() {
-            let still_valid = running.expires_at == 0 || now_millis() < running.expires_at;
-            if still_valid {
-                let mut files = running
-                    .files
-                    .lock()
-                    .map_err(|_| "分享文件锁不可用".to_string())?;
+            let mut files = running
+                .files
+                .lock()
+                .map_err(|_| "分享文件锁不可用".to_string())?;
+            if has_live_entries(&files, now_millis()) {
                 let mut added = 0usize;
                 for entry in entries {
                     if !files.iter().any(|item| item.id == entry.id) {
@@ -323,17 +382,10 @@ pub async fn start_share(
                         added += 1;
                     }
                 }
+                running.expires_at = session_expiry(&files);
                 let links = files
                     .iter()
-                    .map(|entry| ShareFileLink {
-                        id: entry.id,
-                        name: entry.name.clone(),
-                        url: format!(
-                            "{}/s/{}/{}",
-                            running.url, running.session_token, entry.token
-                        ),
-                        used: entry.used,
-                    })
+                    .map(|entry| file_link(&running.url, &running.session_token, entry))
                     .collect::<Vec<_>>();
                 let info = ShareInfo {
                     active: true,
@@ -360,15 +412,10 @@ pub async fn start_share(
     stop_running_share();
 
     let session_token = random_token();
-    let expires_at = if permanent {
-        0
-    } else {
-        now_millis() + ttl_minutes * 60_000
-    };
+    let session_expires_at = session_expiry(&entries);
     let files = Arc::new(StdMutex::new(entries.clone()));
     let context = ShareContext {
         session_token: Arc::new(session_token.clone()),
-        expires_at,
         one_time,
         files: files.clone(),
         app: app.clone(),
@@ -391,27 +438,24 @@ pub async fn start_share(
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let cleanup_token = session_token.clone();
     let cleanup_app = app.clone();
-    let ttl = if permanent {
-        None
-    } else {
-        Some(Duration::from_millis(
-            (expires_at - now_millis()).max(0) as u64,
-        ))
-    };
+    let cleanup_files = files.clone();
 
     tauri::async_runtime::spawn(async move {
         let server = axum::serve(listener, router).with_graceful_shutdown(async move {
-            match ttl {
-                Some(ttl) => {
-                    tokio::select! {
-                        _ = shutdown_rx => {}
-                        _ = tokio::time::sleep(ttl) => {
-                            log::info!("分享会话已到期，自动停止服务");
+            let mut shutdown_rx = shutdown_rx;
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown_rx => break,
+                    _ = tokio::time::sleep(Duration::from_secs(30)) => {
+                        let all_expired = cleanup_files
+                            .lock()
+                            .map(|files| !has_live_entries(&files, now_millis()))
+                            .unwrap_or(false);
+                        if all_expired {
+                            log::info!("分享文件均已过期，自动停止服务");
+                            break;
                         }
                     }
-                }
-                None => {
-                    let _ = shutdown_rx.await;
                 }
             }
         });
@@ -442,7 +486,7 @@ pub async fn start_share(
         let mut guard = lock_state();
         *guard = Some(RunningShare {
             session_token: session_token.clone(),
-            expires_at,
+            expires_at: session_expires_at,
             one_time,
             url: url.clone(),
             files,
@@ -452,10 +496,10 @@ pub async fn start_share(
 
     log::info!(
         "局域网分享已启动：{url}（{}，{} 个文件，链接{}）",
-        if permanent {
+        if session_expires_at == 0 {
             "永久有效".to_string()
         } else {
-            format!("{ttl_minutes} 分钟")
+            "按文件有效期".to_string()
         },
         entries.len(),
         if one_time { "仅一次" } else { "可重复下载" }
@@ -465,16 +509,11 @@ pub async fn start_share(
     Ok(ShareInfo {
         active: true,
         url: url.clone(),
-        expires_at,
+        expires_at: session_expires_at,
         one_time,
         files: entries
             .iter()
-            .map(|entry| ShareFileLink {
-                id: entry.id,
-                name: entry.name.clone(),
-                url: format!("{url}/s/{session_token}/{}", entry.token),
-                used: false,
-            })
+            .map(|entry| file_link(&url, &session_token, entry))
             .collect(),
     })
 }
@@ -495,28 +534,25 @@ pub fn get_share_status() -> Result<Option<ShareInfo>, String> {
     let Some(running) = guard.as_ref() else {
         return Ok(None);
     };
-    if running.expires_at > 0 && now_millis() >= running.expires_at {
-        return Ok(None);
-    }
-
     let files = running
         .files
         .lock()
-        .map_err(|_| "分享状态锁不可用".to_string())?
+        .map_err(|_| "分享状态锁不可用".to_string())?;
+    if !has_live_entries(&files, now_millis()) {
+        return Ok(None);
+    }
+
+    let links = files
         .iter()
-        .map(|entry| ShareFileLink {
-            id: entry.id,
-            name: entry.name.clone(),
-            url: format!("{}/s/{}/{}", running.url, running.session_token, entry.token),
-            used: entry.used,
-        })
+        .map(|entry| file_link(&running.url, &running.session_token, entry))
         .collect();
+    let expires_at = session_expiry(&files);
 
     Ok(Some(ShareInfo {
         active: true,
         url: running.url.clone(),
-        expires_at: running.expires_at,
+        expires_at,
         one_time: running.one_time,
-        files,
+        files: links,
     }))
 }
