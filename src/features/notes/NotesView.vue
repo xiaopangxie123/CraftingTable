@@ -37,7 +37,12 @@ const settingsStore = useSettingsStore()
 
 const kind = ref<NoteKind | null>(null)
 const selectedId = ref<number | null>(null)
+const title = ref('')
 const content = ref('')
+/// 用户是否手动改过标题；未改过时继续按内容首行自动推导
+const titleEdited = ref(false)
+/// 标题输入版本，用于避免迟到的保存响应覆盖正在输入的内容
+let titleVersion = 0
 /// 当前便签分类：手动输入或采用 AI 分类建议
 const category = ref('')
 const mode = ref<ViewMode>('edit')
@@ -120,9 +125,6 @@ const selectedNote = computed<Note | TempNote | null>(() => {
   }
   return null
 })
-const headerTitle = computed(
-  () => selectedNote.value?.title || t('未命名便签', 'Untitled Note'),
-)
 const kindLabel = computed(() =>
   kind.value === 'temp'
     ? t('临时', 'Temporary')
@@ -216,15 +218,24 @@ async function flushSave() {
   const version = ++saveVersion
   const payload = content.value
   const payloadCategory = category.value
+  const payloadTitle = titleEdited.value ? title.value : undefined
+  const payloadTitleVersion = titleVersion
 
   try {
-    if (currentKind === 'temp') {
-      await store.updateTemp(id, payload, undefined, payloadCategory)
-    } else {
-      await store.savePermanent(id, payload, payloadCategory)
-    }
+    const saved =
+      currentKind === 'temp'
+        ? await store.updateTemp(id, payload, undefined, payloadCategory, payloadTitle)
+        : await store.savePermanent(id, payload, payloadCategory, payloadTitle)
     if (version !== saveVersion) {
       return
+    }
+    // 未在保存期间继续改标题时，同步后端规范化后的标题（含自动推导结果）
+    if (
+      selectedId.value === id &&
+      kind.value === currentKind &&
+      titleVersion === payloadTitleVersion
+    ) {
+      title.value = saved.title
     }
     errorMessage.value = ''
   } catch (error) {
@@ -243,6 +254,8 @@ async function flushSave() {
 function loadEditor(note: Note | TempNote, noteKind: NoteKind) {
   selectedId.value = note.id
   kind.value = noteKind
+  title.value = note.title
+  titleEdited.value = false
   content.value = note.content
   category.value = note.category ?? ''
   mode.value = 'edit'
@@ -254,6 +267,8 @@ function loadEditor(note: Note | TempNote, noteKind: NoteKind) {
 function clearSelection() {
   selectedId.value = null
   kind.value = null
+  title.value = ''
+  titleEdited.value = false
   content.value = ''
   category.value = ''
   mode.value = 'edit'
@@ -315,6 +330,12 @@ async function createTempAction() {
 
 function onInput(event: Event) {
   content.value = (event.target as HTMLTextAreaElement).value
+  scheduleSave()
+}
+
+function onTitleInput() {
+  titleEdited.value = true
+  titleVersion += 1
   scheduleSave()
 }
 
@@ -1069,9 +1090,15 @@ onUnmounted(() => {
     >
       <header class="editor-header">
         <div class="editor-title-block">
-          <h2 class="editor-title">
-            {{ headerTitle }}
-          </h2>
+          <input
+            v-model="title"
+            class="editor-title editor-title-input"
+            type="text"
+            maxlength="80"
+            :placeholder="t('未命名便签', 'Untitled Note')"
+            :aria-label="t('便签标题', 'Note title')"
+            @input="onTitleInput"
+          >
           <span class="editor-time">
             <span
               class="kind-badge"
@@ -1737,6 +1764,7 @@ onUnmounted(() => {
 
 .editor-title-block {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
@@ -1749,6 +1777,31 @@ onUnmounted(() => {
   font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.editor-title-input {
+  width: 100%;
+  padding: 0;
+  border: none;
+  border-bottom: 1px dashed transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.editor-title-input:hover {
+  border-bottom-color: var(--divider);
+}
+
+.editor-title-input:focus {
+  border-bottom-color: var(--accent);
+}
+
+.editor-title-input::placeholder {
+  color: var(--text-muted);
+  font-weight: 500;
 }
 
 .editor-time {

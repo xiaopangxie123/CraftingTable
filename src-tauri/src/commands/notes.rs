@@ -36,6 +36,21 @@ pub(crate) fn derive_title(content: &str) -> String {
     title.chars().take(40).collect()
 }
 
+/// 自定义标题去空白并限制长度；为空时回退为按内容首行推导
+pub(crate) fn normalize_title(title: Option<String>, content: &str) -> String {
+    match title {
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                derive_title(content)
+            } else {
+                trimmed.chars().take(80).collect()
+            }
+        }
+        None => derive_title(content),
+    }
+}
+
 /// 标签以 JSON 数组存储；兼容早期可能出现的逗号分隔文本
 pub(crate) fn parse_tags(raw: &str) -> Vec<String> {
     if raw.trim().is_empty() {
@@ -167,12 +182,13 @@ pub fn create_note(state: tauri::State<AppState>) -> Result<Note, String> {
     })
 }
 
-/// 保存永久便签内容并根据首行重新推导标题，返回更新后的记录
+/// 保存永久便签内容与标题；未提供标题时根据首行推导，返回更新后的记录
 #[tauri::command]
 pub fn save_note(
     id: i64,
     content: String,
     category: Option<String>,
+    title: Option<String>,
     state: tauri::State<AppState>,
 ) -> Result<Note, String> {
     let conn = state
@@ -180,7 +196,7 @@ pub fn save_note(
         .lock()
         .map_err(|_| "数据库连接锁不可用".to_string())?;
 
-    let title = derive_title(&content);
+    let title = normalize_title(title, &content);
     let category = category.map(|value| normalize_category(&value));
     let now = now_millis();
     let affected = conn
@@ -294,13 +310,14 @@ pub fn create_temp_note(state: tauri::State<AppState>) -> Result<TempNote, Strin
     Ok(note)
 }
 
-/// 更新临时便签内容与可选标签；只改内存
+/// 更新临时便签内容、标题与可选标签；只改内存
 #[tauri::command]
 pub fn update_temp_note(
     id: i64,
     content: String,
     tags: Option<Vec<String>>,
     category: Option<String>,
+    title: Option<String>,
     state: tauri::State<AppState>,
 ) -> Result<TempNote, String> {
     let mut notes = state
@@ -312,7 +329,7 @@ pub fn update_temp_note(
         .find(|note| note.id == id)
         .ok_or_else(|| format!("临时便签不存在（id: {id}）"))?;
 
-    note.title = derive_title(&content);
+    note.title = normalize_title(title, &content);
     note.content = content;
     if let Some(tags) = tags {
         note.tags = normalize_tags(tags);

@@ -50,8 +50,9 @@ export const useNotesStore = defineStore('notes', {
       content: string,
       tags?: string[],
       category?: string,
+      title?: string,
     ): Promise<TempNote> {
-      const note = await updateTempNote(id, content, tags, category)
+      const note = await updateTempNote(id, content, tags, category, title)
       this.temp = sortTemp(
         this.temp.map((item) => (item.id === id ? note : item)),
       )
@@ -68,8 +69,9 @@ export const useNotesStore = defineStore('notes', {
       id: number,
       content: string,
       category?: string,
+      title?: string,
     ): Promise<Note> {
-      const saved = await saveNote(id, content, category)
+      const saved = await saveNote(id, content, category, title)
       this.permanent = sortPermanent(
         this.permanent.map((note) => (note.id === id ? saved : note)),
       )

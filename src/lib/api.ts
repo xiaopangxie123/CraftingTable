@@ -63,8 +63,9 @@ export function saveNote(
   id: number,
   content: string,
   category?: string,
+  title?: string,
 ): Promise<Note> {
-  return invokeCommand<Note>('save_note', { id, content, category })
+  return invokeCommand<Note>('save_note', { id, content, category, title })
 }
 
 export function deleteNote(id: number): Promise<void> {
@@ -89,12 +90,14 @@ export function updateTempNote(
   content: string,
   tags?: string[],
   category?: string,
+  title?: string,
 ): Promise<TempNote> {
   return invokeCommand<TempNote>('update_temp_note', {
     id,
     content,
     tags,
     category,
+    title,
   })
 }
 
