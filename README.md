@@ -2,7 +2,7 @@
 
 CraftingTable 是一个常驻后台的 Windows 桌面「临时工作台」。它把临时便签、文件中转、剪贴板历史、自定义功能和局域网分享收进同一个轻量面板：一次快捷键或一次拖拽即可呼出，用完即走，需要长期保留时再显式保存。
 
-- 当前版本：**1.0.0**
+- 当前版本：**1.1.0**
 - 更新日志：[CHANGELOG.md](./CHANGELOG.md)
 - 平台：Windows 10 1809+ / Windows 11
 
@@ -65,11 +65,11 @@ CraftingTable 的定位是：**防打断、免复制、无缝衔接跨软件操�
 
 ### 2.2 运行
 
-CraftingTable 1.0.0 提供 Windows x64 便携版，无需安装：
+CraftingTable 1.1.0 提供 Windows x64 发布包：
 
-1. 下载并解压 `CraftingTable_1.0.0_x64_portable.zip`，或直接使用 `CraftingTable_1.0.0_x64.exe`；
-2. 双击 `CraftingTable.exe` 启动；
-3. 程序可放在任意目录；首次启动后会常驻系统托盘，并在屏幕右侧显示面板。
+1. 使用安装包（`.msi` 或 `-setup.exe`）按向导安装，或解压便携版压缩包后直接运行 `CraftingTable.exe`；
+2. 启动后程序常驻系统托盘，并在屏幕右侧显示面板；
+3. 程序可放在任意目录，数据与程序目录相互独立。
 
 > 当前可执行文件未做代码签名，Windows 可能提示未知发布者。确认文件来源后，可选择「更多信息 → 仍要运行」。
 
@@ -105,6 +105,7 @@ CraftingTable 1.0.0 提供 Windows x64 便携版，无需安装：
 | 拖出文件条目 | 默认从源文件复制最新内容；按住 Shift 为剪切（成功后移除索引） |
 | `Ctrl+Z` | 输入框未聚焦时，撤销本次会话的清空/批量删除操作 |
 | 点击剪贴板条目 | 写回系统剪贴板 |
+| 点击便签标题 | 直接修改标题；清空后回退为按正文首行生成 |
 | 临时便签「升华」 | 写入永久列表；失败保留临时便签并通知 |
 | 「另存为」 | 导出 `.md`，不改变便签状态 |
 | 文件「分享所选」 | 启动局域网分享，生成可配置下载次数与有效期的链接 |
@@ -115,6 +116,7 @@ CraftingTable 1.0.0 提供 Windows x64 便携版，无需安装：
 ### 5.1 备忘
 
 - 左「临时」、右「永久」双列表，共享同一个编辑器。
+- 标题可直接在编辑器顶部修改；未手动改过标题时，仍按正文首行自动生成。
 - 支持 Markdown 编辑与预览、Todo 复选框切换。
 - 临时便签只存在内存，应用退出、崩溃或断电即丢失；这是刻意设计，避免所有草稿都变成长期数据。
 - 永久便签写入 SQLite，编辑后 500ms 防抖保存。
@@ -178,7 +180,7 @@ CraftingTable 1.0.0 提供 Windows x64 便携版，无需安装：
   - 非永久时默认有效期 30 分钟。
 - 直接分享索引对应的源文件；文件夹、已删除的文件会被跳过。
 - 无目录列表；停止分享或退出应用后链接立即失效。
-- 公网隧道仅保存配置和展示状态，1.0 不会建立任何公网连接；未配置时明确显示「仅局域网」。
+- 公网隧道仅保存配置和展示状态，当前版本不会建立任何公网连接；未配置时明确显示「仅局域网」。
 
 ### 5.8 关机保护
 
@@ -198,6 +200,8 @@ CraftingTable 1.0.0 提供 Windows x64 便携版，无需安装：
 
 ### 5.10 设置
 
+- 界面语言：简体中文 / English，切换后立即生效并持久化；托盘右键菜单同步切换。
+- 数据存储：显示当前数据目录，可选择新目录并一键迁移；迁移时可选删除旧数据，应用会自动重启。
 - 主题：跟随系统 / 浅色 / 深色。
 - 主题色：8 种预设强调色，选择后立即应用到按钮、选中态、焦点与高亮区域，并自动适配浅色/深色主题。
 - 全局快捷键：默认 `Alt+Space`，可改绑。
@@ -216,11 +220,14 @@ CraftingTable 1.0.0 提供 Windows x64 便携版，无需安装：
 ```
 %APPDATA%\com.craftingtable.app\
 ├── craftingtable.db      # SQLite：notes / files / clipboard / macros / settings / quick_actions / habit_events
+├── storage.json          # 自定义数据目录配置（迁移后才会生成）
 ├── files\                # 旧版本文件副本目录（索引模式不再写入）
 ├── trash\                # 剪切/清空/删除操作的会话内备份
 └── logs\                 # 运行日志
 ```
 
+- 可在「设置 → 数据存储」中把数据库迁移到其他目录；`storage.json` 始终留在默认应用数据目录，用于记录自定义位置。
+- 迁移只复制 SQLite 数据库；日志仍写入默认应用数据目录。可选在下次启动时删除旧数据库。
 - 临时便签只存在内存，不写入磁盘；退出、崩溃或断电即丢失，这是刻意设计。
 - 默认不发起任何对外网络请求。
 - AI 仅在用户显式触发时，把所选便签正文或文件名发送到用户配置的端点；不发送其他本地数据。API Key 以明文保存在本地 SQLite，请自行评估设备安全。
@@ -294,7 +301,8 @@ CraftingTable/
 ├── CHANGELOG.md               # 更新日志
 ├── public/
 │   ├── sentinel.html          # 右边缘感应窗口（透明静态页）
-│   └── edge-hint.html         # 拖拽虚线提示窗口（透明静态页）
+│   ├── edge-hint.html         # 拖拽虚线提示窗口（透明静态页）
+│   └── tray-menu.html         # 托盘右键菜单（透明静态页）
 ├── src/
 │   ├── main.ts                # Vue 挂载、Esc 隐藏、拖入光标处理
 │   ├── App.vue
@@ -306,14 +314,15 @@ CraftingTable/
 │   │   ├── clipboard/         # 剪贴板历史
 │   │   ├── actions/           # 自定义功能按键（命令/网页/文件）
 │   │   └── settings/          # 设置面板（主题/快捷键/AI/宏/共享/习惯）
-│   ├── lib/                   # invoke 封装、类型、Markdown
+│   ├── lib/                   # invoke 封装、类型、Markdown、i18n
 │   └── stores/                # Pinia：ui / settings / notes
 ├── src-tauri/
 │   ├── src/
-│   │   ├── commands/          # window / notes / files / clipboard / quick_actions / settings / autostart / ai / macros / share / shutdown / dragdrop / habit
+│   │   ├── commands/          # window / notes / files / clipboard / quick_actions / settings / storage / autostart / ai / macros / share / shutdown / dragdrop / habit
 │   │   ├── services/          # 剪贴板监听、边缘悬停与预览轮询
-│   │   ├── db.rs              # SQLite 迁移与访问（user_version=8）
-│   │   ├── state.rs           # 共享状态与内存临时便签
+│   │   ├── db.rs              # SQLite 迁移与访问（user_version=11）
+│   │   ├── i18n.rs            # 后端文案语言状态
+│   │   ├── state.rs           # 共享状态、内存临时便签与数据目录配置
 │   │   └── lib.rs             # 启动、插件、窗口初始化、命令注册
 │   ├── capabilities/default.json
 │   ├── tauri.conf.json
@@ -331,7 +340,7 @@ CraftingTable/
 - 单窗口多视图，不使用 `vue-router`；由 Pinia `ui` store 管理当前 Tab。
 - `src/features/*` 与 Rust `commands/*` 基本一一对应，降低跨层查找成本。
 - `src/lib/api.ts` 统一封装 `invoke`，`src/lib/types.ts` 维护前后端共享结构。
-- 主窗口是无边框、透明、置顶、右侧停靠窗口；面板呼出时有短暂渐显动画，不做位移动画。
+- 主窗口是无边框、透明、置顶、右侧停靠窗口；面板呼出时直接显示，不做渐显或位移动画。
 
 ### 10.2 Rust 后端
 
@@ -376,7 +385,7 @@ CraftingTable/
 
 ## 11. 数据存储与迁移
 
-数据库位于 `%APPDATA%\com.craftingtable.app\craftingtable.db`，使用 `PRAGMA user_version` 顺序迁移，当前版本为 **8**。
+数据库默认位于 `%APPDATA%\com.craftingtable.app\craftingtable.db`，可在设置中迁移到其他目录。使用 `PRAGMA user_version` 顺序迁移，当前版本为 **11**。
 
 | 版本 | 变更 |
 | --- | --- |
@@ -390,6 +399,7 @@ CraftingTable/
 | v8 | 开机自启设置 `auto_start` |
 | v9 | 触发区垂直偏移 `edge_zone_offset_percent`、界面缩放 `ui_scale_percent` |
 | v10 | 主题强调色设置 `accent_color` |
+| v11 | 界面语言设置 `language` |
 
 主要表：
 
@@ -411,6 +421,7 @@ CraftingTable/
 | notes | `list_notes`、`create_note`、`save_note`、`delete_note`、`delete_notes`、`list_temp_notes`、`create_temp_note`、`update_temp_note`、`delete_temp_note`、`promote_temp_notes`、`export_note_markdown` |
 | ai | `ai_test_connection`、`ai_suggest_notes`、`ai_group_files`、`ai_apply_tags`、`ai_apply_categories`、`ai_apply_merge` |
 | settings | `get_settings`、`save_setting` |
+| storage | `get_storage_info`、`migrate_storage`、`restart_app` |
 | autostart | `set_auto_start` |
 | clipboard | `list_clipboard`、`copy_clipboard`、`clear_clipboard` |
 | macros | `list_macros`、`create_macro`、`update_macro`、`delete_macro`、`set_macro_enabled`、`run_macro` |
@@ -470,6 +481,7 @@ npm run lint
 
 | 键 | 默认值 | 说明 |
 | --- | --- | --- |
+| `language` | `zh-CN` | 界面语言：`zh-CN` / `en-US` |
 | `global_shortcut` | `Alt+Space` | 全局呼出快捷键 |
 | `theme` | `system` | `system` / `light` / `dark` |
 | `accent_color` | `#6c5ce7` | 主题强调色，格式 `#RRGGBB`；浅色/深色下自动派生悬停与浅底颜色 |
@@ -484,7 +496,7 @@ npm run lint
 | `share_ttl_minutes` | `30` | 批量分享默认有效期，范围 1–1440 分钟；单文件分享可单独指定 |
 | `share_one_time` | `true` | 分享链接是否仅可下载一次 |
 | `share_permanent` | `false` | 分享是否永久有效 |
-| `share_tunnel_enabled` | `false` | 公网隧道占位开关，1.0 不发起连接 |
+| `share_tunnel_enabled` | `false` | 公网隧道占位开关，当前版本不发起连接 |
 | `share_tunnel_url` | 空 | 公网隧道地址，仅保存与展示 |
 | `edge_sense_width` | `8` | 右边缘感应区宽度，范围 1–64px；修改后立即生效 |
 | `edge_trigger_delay_ms` | `150` | 边缘悬停触发延迟，范围 0–2000ms；修改后立即生效 |
@@ -499,11 +511,11 @@ npm run lint
 
 1. 启动应用，确认托盘图标出现、主面板显示。
 2. 按 `Alt+Space`，确认面板出现且当前窗口不失焦；再按一次隐藏。
-3. 隐藏后把鼠标移到屏幕右侧中间，确认面板渐显呼出、无灰色首帧；移开自动收起；再次呼出后点击窗口内部，确认移开不收起；在右侧上方/下方悬停确认不触发。
+3. 隐藏后把鼠标移到屏幕右侧中间，确认面板正常呼出、无灰色首帧；移开自动收起；再次呼出后点击窗口内部，确认移开不收起；在右侧上方/下方悬停确认不触发。
 4. 在设置中把边缘宽度改为 20、延迟改为 500ms，验证停留不足不呼出、停留达标才呼出。
 5. 拖动文件靠近右侧中间，确认出现虚线触发框；拖入后窗口呼出并可导入；停止拖拽后虚线框消失。
 6. 右键托盘图标，依次打开「备忘 / 文件 / 剪贴板 / 自定义功能 / 设置」；左键托盘图标确认完全打开窗口。
-7. 确认窗口呼出为渐显动画，无左滑位移。
+7. 确认窗口呼出无位移动画，显示稳定。
 
 ### 备忘
 
@@ -538,10 +550,17 @@ npm run lint
 27. 在设置中关闭/开启「仅可下载一次」和「永久有效」，重新开始分享，确认链接行为与有效期文案随之变化。
 28. 在窗口任意位置点击右键，确认不再出现 WebView 默认右键菜单。
 
+### 语言、标题与数据目录
+
+29. 在设置中切换 English，确认主界面、设置项与托盘右键菜单均变为英文；切回中文确认恢复，重启后语言保持。
+30. 修改便签标题并重启，确认自定义标题保留；未改标题时编辑正文，确认标题仍按首行自动更新。
+31. 在「设置 → 数据存储」选择新目录并迁移，确认应用重启后便签、剪贴板与设置完好，旧数据库仍保留。
+32. 再次迁移并勾选「迁移成功后删除旧数据」，确认重启后旧数据库文件被清除。
+
 ## 16. 已知限制与后续规划
 
 - 仅支持 Windows 10/11；macOS / Linux 未适配（关机钩子在非 Windows 平台仅记录降级日志）。
 - 公网隧道仅保存配置与展示状态，不会发起任何公网连接。
 - 局域网分享的下载次数与有效期按分享会话统一配置，不支持单个文件单独设置。
-- 1.0 不做：文件升华、把文件移动到永久目录、公网隧道实际连接、云同步、移动端、加密笔记、插件市场。
+- 当前版本不做：文件升华、把文件移动到永久目录、公网隧道实际连接、云同步、移动端、加密笔记、插件市场。
 - 临时便签退出即丢失是刻意设计，不视为缺陷；需要长期保留时使用「升华」或「另存为」。
