@@ -30,6 +30,7 @@ import type {
 } from '../../lib/types'
 import { useNotesStore } from '../../stores/notes'
 import { useSettingsStore } from '../../stores/settings'
+import { t } from '../../lib/i18n'
 
 const store = useNotesStore()
 const settingsStore = useSettingsStore()
@@ -93,7 +94,7 @@ function groupByCategory<T extends { category: string }>(
     const key = category || '__none__'
     let group = groups.get(key)
     if (!group) {
-      group = { key, label: category || '未分类', notes: [] }
+      group = { key, label: category || t('未分类', 'Uncategorized'), notes: [] }
       groups.set(key, group)
     }
     group.notes.push(note)
@@ -119,9 +120,15 @@ const selectedNote = computed<Note | TempNote | null>(() => {
   }
   return null
 })
-const headerTitle = computed(() => selectedNote.value?.title || '未命名便签')
+const headerTitle = computed(
+  () => selectedNote.value?.title || t('未命名便签', 'Untitled Note'),
+)
 const kindLabel = computed(() =>
-  kind.value === 'temp' ? '临时' : kind.value === 'permanent' ? '永久' : '',
+  kind.value === 'temp'
+    ? t('临时', 'Temporary')
+    : kind.value === 'permanent'
+      ? t('永久', 'Permanent')
+      : '',
 )
 const previewHtml = computed(() => renderMarkdown(content.value))
 const hasSelection = computed(() => selectedNote.value !== null)
@@ -135,7 +142,10 @@ let detachCheckboxes: (() => void) | null = null
 
 function showError(action: string, error: unknown) {
   const detail = error instanceof Error ? error.message : String(error)
-  errorMessage.value = `${action}：${detail}`
+  errorMessage.value = t('{action}：{detail}', '{action}: {detail}', {
+    action,
+    detail,
+  })
   console.warn(`[notes] ${action}`, error)
 }
 
@@ -160,10 +170,10 @@ function formatUpdatedAt(timestamp: number): string {
     return `${hours}:${minutes}`
   }
   if (dayDiff === 1) {
-    return '昨天'
+    return t('昨天', 'Yesterday')
   }
   if (dayDiff < 7) {
-    return `${dayDiff} 天前`
+    return t('{count} 天前', '{count} days ago', { count: dayDiff })
   }
   return `${date.getMonth() + 1}/${date.getDate()}`
 }
@@ -226,7 +236,7 @@ async function flushSave() {
       return
     }
     dirty = true
-    showError('保存便签失败', error)
+    showError(t('保存便签失败', 'Failed to save note'), error)
   }
 }
 
@@ -274,7 +284,7 @@ async function loadNotes() {
     await store.loadAll()
     ensureSelection()
   } catch (error) {
-    showError('加载便签失败', error)
+    showError(t('加载便签失败', 'Failed to load notes'), error)
   }
 }
 
@@ -299,7 +309,7 @@ async function createTempAction() {
     const note = await store.createTemp()
     loadEditor(note, 'temp')
   } catch (error) {
-    showError('新建临时便签失败', error)
+    showError(t('新建临时便签失败', 'Failed to create temporary note'), error)
   }
 }
 
@@ -417,7 +427,7 @@ async function deleteCheckedPermanents() {
     if (selectedWillBeDeleted) {
       dirty = true
     }
-    showError('批量删除便签失败', error)
+    showError(t('批量删除便签失败', 'Failed to delete selected notes'), error)
     return
   } finally {
     batchDeleting.value = false
@@ -450,7 +460,10 @@ async function deleteCheckedPermanents() {
 /// 升华失败时发送系统通知，配合 Rust 侧日志与事务回滚
 async function notifyPromoteFailure(message: string) {
   try {
-    await sendNotification({ title: '升华便签失败', body: message })
+    await sendNotification({
+      title: t('升华便签失败', 'Failed to promote note'),
+      body: message,
+    })
   } catch (error) {
     console.warn('[notes] 发送升华失败通知失败', error)
   }
@@ -490,7 +503,7 @@ async function promoteTempIds(ids: number[]) {
     }
     errorMessage.value = ''
   } catch (error) {
-    showError('升华便签失败', error)
+    showError(t('升华便签失败', 'Failed to promote note'), error)
     const detail = error instanceof Error ? error.message : String(error)
     void notifyPromoteFailure(detail)
   } finally {
@@ -514,7 +527,7 @@ async function exportSelected() {
 
   await flushSave()
 
-  const safeTitle = (selectedNote.value?.title || '未命名便签')
+  const safeTitle = (selectedNote.value?.title || t('未命名便签', 'Untitled Note'))
     .replace(/[\\/:*?"<>|]/g, '_')
     .slice(0, 40)
   exporting.value = true
@@ -529,7 +542,7 @@ async function exportSelected() {
     await exportNoteMarkdown(path, content.value)
     errorMessage.value = ''
   } catch (error) {
-    showError('另存为失败', error)
+    showError(t('另存为失败', 'Failed to save as'), error)
   } finally {
     exporting.value = false
   }
@@ -715,7 +728,7 @@ async function confirmDeleteAction() {
   } catch (error) {
     // 删除失败时保留待保存内容，避免编辑内容丢失
     dirty = true
-    showError('删除便签失败', error)
+    showError(t('删除便签失败', 'Failed to delete note'), error)
     return
   }
 
@@ -818,7 +831,7 @@ onUnmounted(() => {
       <aside class="note-panel temp-panel">
         <header class="panel-header">
           <span class="panel-title">
-            临时
+            {{ t('临时', 'Temporary') }}
             <span class="panel-count">{{ tempNotes.length }}</span>
           </span>
           <div class="panel-actions">
@@ -829,14 +842,14 @@ onUnmounted(() => {
               :disabled="promoting"
               @click="promoteChecked"
             >
-              升华 {{ checkedTempIds.length }}
+              {{ t('升华 {count}', 'Promote {count}', { count: checkedTempIds.length }) }}
             </button>
             <button
               type="button"
               class="panel-action"
               @click="createTempAction"
             >
-              新建
+              {{ t('新建', 'New') }}
             </button>
           </div>
         </header>
@@ -863,7 +876,7 @@ onUnmounted(() => {
                 class="note-check"
                 type="checkbox"
                 :checked="checkedTempIds.includes(note.id)"
-                :aria-label="`选择临时便签 ${note.title || '未命名便签'}`"
+                :aria-label="t('选择临时便签 {title}', 'Select temporary note {title}', { title: note.title || t('未命名便签', 'Untitled Note') })"
                 @change="toggleTempCheck(note.id)"
               />
               <button
@@ -871,7 +884,7 @@ onUnmounted(() => {
                 class="note-item"
                 @click="selectNote('temp', note.id)"
               >
-                <span class="note-item-title">{{ note.title || '未命名便签' }}</span>
+                <span class="note-item-title">{{ note.title || t('未命名便签', 'Untitled Note') }}</span>
                 <span
                   v-if="note.category || note.tags.length > 0"
                   class="note-meta"
@@ -891,11 +904,11 @@ onUnmounted(() => {
               <button
                 type="button"
                 class="promote-btn"
-                title="升华这条临时便签"
+                :title="t('升华这条临时便签', 'Promote this temporary note')"
                 :disabled="promoting"
                 @click.stop="promoteOne(note.id)"
               >
-                升华
+                {{ t('升华', 'Promote') }}
               </button>
             </div>
           </div>
@@ -903,7 +916,7 @@ onUnmounted(() => {
             v-if="tempNotes.length === 0"
             class="panel-empty"
           >
-            暂无临时便签
+            {{ t('暂无临时便签', 'No temporary notes') }}
           </p>
         </div>
       </aside>
@@ -911,7 +924,7 @@ onUnmounted(() => {
       <aside class="note-panel permanent-panel">
         <header class="panel-header">
           <span class="panel-title">
-            永久
+            {{ t('永久', 'Permanent') }}
             <span class="panel-count">{{ permanentNotes.length }}</span>
           </span>
           <div class="panel-actions">
@@ -922,7 +935,7 @@ onUnmounted(() => {
               :disabled="batchDeleting"
               @click="confirmBatchDelete = true"
             >
-              删除 {{ checkedPermanentIds.length }}
+              {{ t('删除 {count}', 'Delete {count}', { count: checkedPermanentIds.length }) }}
             </button>
           </div>
         </header>
@@ -930,20 +943,20 @@ onUnmounted(() => {
           v-if="confirmBatchDelete"
           class="panel-confirm"
         >
-          <span>删除所选 {{ checkedPermanentIds.length }} 条？</span>
+          <span>{{ t('删除所选 {count} 条？', 'Delete the {count} selected notes?', { count: checkedPermanentIds.length }) }}</span>
           <button
             type="button"
             class="confirm-btn"
             @click="deleteCheckedPermanents"
           >
-            删除
+            {{ t('删除', 'Delete') }}
           </button>
           <button
             type="button"
             class="cancel-btn"
             @click="confirmBatchDelete = false"
           >
-            取消
+            {{ t('取消', 'Cancel') }}
           </button>
         </div>
         <div class="panel-list">
@@ -969,7 +982,7 @@ onUnmounted(() => {
                 class="note-check"
                 type="checkbox"
                 :checked="checkedPermanentIds.includes(note.id)"
-                :aria-label="`选择永久便签 ${note.title || '未命名便签'}`"
+                :aria-label="t('选择永久便签 {title}', 'Select permanent note {title}', { title: note.title || t('未命名便签', 'Untitled Note') })"
                 @change="togglePermanentCheck(note.id)"
               />
               <button
@@ -977,7 +990,7 @@ onUnmounted(() => {
                 class="note-item"
                 @click="selectNote('permanent', note.id)"
               >
-                <span class="note-item-title">{{ note.title || '未命名便签' }}</span>
+                <span class="note-item-title">{{ note.title || t('未命名便签', 'Untitled Note') }}</span>
                 <span
                   v-if="note.category || note.tags.length > 0"
                   class="note-meta"
@@ -1000,7 +1013,7 @@ onUnmounted(() => {
             v-if="permanentNotes.length === 0"
             class="panel-empty"
           >
-            暂无永久便签
+            {{ t('暂无永久便签', 'No permanent notes') }}
           </p>
         </div>
       </aside>
@@ -1025,13 +1038,13 @@ onUnmounted(() => {
         <path d="M14 21v-5a2 2 0 0 1 2-2h5" />
         <path d="M8 8h8M8 12h5" />
       </svg>
-      <p>选择一条便签，或新建临时便签</p>
+      <p>{{ t('选择一条便签，或新建临时便签', 'Select a note, or create a temporary note') }}</p>
       <button
         type="button"
         class="primary-btn"
         @click="createTempAction"
       >
-        新建临时便签
+        {{ t('新建临时便签', 'New Temporary Note') }}
       </button>
       <div
         v-if="errorMessage"
@@ -1041,8 +1054,8 @@ onUnmounted(() => {
         <button
           type="button"
           class="error-close"
-          title="关闭"
-          aria-label="关闭错误提示"
+          :title="t('关闭', 'Close')"
+          :aria-label="t('关闭错误提示', 'Dismiss error message')"
           @click="errorMessage = ''"
         >
           ×
@@ -1073,8 +1086,8 @@ onUnmounted(() => {
             class="category-input"
             type="text"
             maxlength="32"
-            placeholder="分类（可手动填写或使用 AI 整理）"
-            aria-label="便签分类"
+            :placeholder="t('分类（可手动填写或使用 AI 整理）', 'Category (enter manually or use AI Organize)')"
+            :aria-label="t('便签分类', 'Note category')"
             @input="scheduleSave"
           >
         </div>
@@ -1085,26 +1098,26 @@ onUnmounted(() => {
             :disabled="!aiEnabled || aiLoading"
             :title="
               aiEnabled
-                ? '让 AI 给出标签、合并与升华建议（确认后才应用）'
-                : '请先在设置中启用 AI'
+                ? t('让 AI 给出标签、合并与升华建议（确认后才应用）', 'Let AI suggest tags, merges, and promotions (applied after confirmation)')
+                : t('请先在设置中启用 AI', 'Enable AI in Settings first')
             "
             @click="openAiSuggest"
           >
-            {{ aiLoading ? '整理中…' : 'AI 整理' }}
+            {{ aiLoading ? t('整理中…', 'Organizing…') : t('AI 整理', 'AI Organize') }}
           </button>
           <button
             type="button"
             class="tool-btn"
             :disabled="exporting"
-            title="另存为 .md（不改变临时/永久状态）"
+            :title="t('另存为 .md（不改变临时/永久状态）', 'Save as .md (does not change temporary/permanent status)')"
             @click="exportSelected"
           >
-            另存为
+            {{ t('另存为', 'Save as') }}
           </button>
           <div
             class="segmented mode-switch"
             role="group"
-            aria-label="编辑模式"
+            :aria-label="t('编辑模式', 'Editor mode')"
           >
             <button
               type="button"
@@ -1112,7 +1125,7 @@ onUnmounted(() => {
               :class="{ active: mode === 'edit' }"
               @click="setMode('edit')"
             >
-              编辑
+              {{ t('编辑', 'Edit') }}
             </button>
             <button
               type="button"
@@ -1120,14 +1133,14 @@ onUnmounted(() => {
               :class="{ active: mode === 'preview' }"
               @click="setMode('preview')"
             >
-              预览
+              {{ t('预览', 'Preview') }}
             </button>
           </div>
           <button
             type="button"
             class="icon-btn delete-btn"
-            title="删除便签"
-            aria-label="删除便签"
+            :title="t('删除便签', 'Delete note')"
+            :aria-label="t('删除便签', 'Delete note')"
             @click="requestDelete"
           >
             <svg
@@ -1154,20 +1167,20 @@ onUnmounted(() => {
         v-if="confirmDelete"
         class="delete-confirm"
       >
-        <span>删除这条{{ kindLabel }}便签？</span>
+        <span>{{ kind === 'temp' ? t('删除这条临时便签？', 'Delete this temporary note?') : t('删除这条永久便签？', 'Delete this permanent note?') }}</span>
         <button
           type="button"
           class="confirm-btn"
           @click="confirmDeleteAction"
         >
-          删除
+          {{ t('删除', 'Delete') }}
         </button>
         <button
           type="button"
           class="cancel-btn"
           @click="cancelDelete"
         >
-          取消
+          {{ t('取消', 'Cancel') }}
         </button>
       </div>
 
@@ -1179,8 +1192,8 @@ onUnmounted(() => {
         <button
           type="button"
           class="error-close"
-          title="关闭"
-          aria-label="关闭错误提示"
+          :title="t('关闭', 'Close')"
+          :aria-label="t('关闭错误提示', 'Dismiss error message')"
           @click="errorMessage = ''"
         >
           ×
@@ -1192,7 +1205,7 @@ onUnmounted(() => {
         ref="textareaEl"
         class="note-textarea"
         :value="content"
-        placeholder="记点什么..."
+        :placeholder="t('记点什么...', 'Jot something down...')"
         spellcheck="false"
         @input="onInput"
       />
@@ -1209,12 +1222,12 @@ onUnmounted(() => {
       class="ai-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label="AI 整理建议"
+      :aria-label="t('AI 整理建议', 'AI Organize Suggestions')"
     >
       <div class="ai-card">
         <header class="ai-header">
           <h3 class="ai-title">
-            AI 整理建议
+            {{ t('AI 整理建议', 'AI Organize Suggestions') }}
           </h3>
           <button
             type="button"
@@ -1222,7 +1235,7 @@ onUnmounted(() => {
             :disabled="aiApplying"
             @click="closeAi"
           >
-            关闭
+            {{ t('关闭', 'Close') }}
           </button>
         </header>
 
@@ -1230,7 +1243,7 @@ onUnmounted(() => {
           v-if="aiLoading"
           class="ai-status"
         >
-          正在请求 AI，请稍候…
+          {{ t('正在请求 AI，请稍候…', 'Requesting AI suggestions, please wait…') }}
         </p>
         <p
           v-else-if="aiError"
@@ -1248,7 +1261,7 @@ onUnmounted(() => {
             "
             class="ai-status"
           >
-            没有发现可以整理的建议。
+            {{ t('没有发现可以整理的建议。', 'No organizing suggestions found.') }}
           </p>
 
           <div class="ai-body">
@@ -1257,7 +1270,7 @@ onUnmounted(() => {
               class="ai-section"
             >
               <h4 class="ai-section-title">
-                分类建议
+                {{ t('分类建议', 'Category Suggestions') }}
               </h4>
               <label
                 v-for="item in suggestion.categories"
@@ -1282,7 +1295,7 @@ onUnmounted(() => {
               class="ai-section"
             >
               <h4 class="ai-section-title">
-                标签建议
+                {{ t('标签建议', 'Tag Suggestions') }}
               </h4>
               <label
                 v-for="item in suggestion.tags"
@@ -1313,7 +1326,7 @@ onUnmounted(() => {
               class="ai-section"
             >
               <h4 class="ai-section-title">
-                合并建议
+                {{ t('合并建议', 'Merge Suggestions') }}
               </h4>
               <label
                 v-for="(item, index) in suggestion.merges"
@@ -1328,13 +1341,13 @@ onUnmounted(() => {
                 >
                 <span class="ai-item-body">
                   <span class="ai-item-title">
-                    {{ item.ids.length }} 条{{ item.kind === 'temp' ? '临时' : '永久' }}便签 · {{ item.reason }}
+                    {{ t('{count} 条{kind}便签 · {reason}', '{count} {kind} notes · {reason}', { count: item.ids.length, kind: item.kind === 'temp' ? t('临时', 'Temporary').toLowerCase() : t('永久', 'Permanent').toLowerCase(), reason: item.reason }) }}
                   </span>
                   <span class="ai-item-sub">{{ previewText(item.mergedContent) }}</span>
                 </span>
               </label>
               <p class="ai-hint">
-                合并会新建一条便签并删除原便签，请先确认预览内容。
+                {{ t('合并会新建一条便签并删除原便签，请先确认预览内容。', 'Merging creates a new note and deletes the originals. Please review the preview first.') }}
               </p>
             </section>
 
@@ -1343,7 +1356,7 @@ onUnmounted(() => {
               class="ai-section"
             >
               <h4 class="ai-section-title">
-                建议升华的临时便签
+                {{ t('建议升华的临时便签', 'Temporary Notes Recommended for Promotion') }}
               </h4>
               <label
                 v-for="item in suggestion.promote"
@@ -1372,7 +1385,7 @@ onUnmounted(() => {
             :disabled="aiApplying"
             @click="closeAi"
           >
-            取消
+            {{ t('取消', 'Cancel') }}
           </button>
           <button
             type="button"
@@ -1380,7 +1393,7 @@ onUnmounted(() => {
             :disabled="aiApplying || aiLoading || aiSelectedCount === 0"
             @click="applyAiSuggestions"
           >
-            {{ aiApplying ? '应用中…' : `应用所选 (${aiSelectedCount})` }}
+            {{ aiApplying ? t('应用中…', 'Applying…') : t('应用所选 ({count})', 'Apply Selected ({count})', { count: aiSelectedCount }) }}
           </button>
         </footer>
       </div>

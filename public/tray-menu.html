@@ -205,7 +205,7 @@
         />
         <div class="titles">
           <div class="name">CraftingTable</div>
-          <div class="sub">临时工作台</div>
+          <div class="sub" data-i18n="subtitle">临时工作台</div>
         </div>
         <div class="badge">v1.0</div>
       </header>
@@ -229,7 +229,7 @@
             <path d="M14 3v4h4" />
             <path d="M9 12h6M9 16h4" />
           </svg>
-          <span class="label">备忘</span>
+          <span class="label" data-i18n="notes">备忘</span>
         </button>
 
         <button
@@ -248,7 +248,7 @@
           >
             <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
           </svg>
-          <span class="label">文件</span>
+          <span class="label" data-i18n="files">文件</span>
         </button>
 
         <button
@@ -275,7 +275,7 @@
             <path d="M9 5V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1" />
             <path d="M9 11h6M9 15h4" />
           </svg>
-          <span class="label">剪贴板</span>
+          <span class="label" data-i18n="clipboard">剪贴板</span>
         </button>
 
         <button
@@ -294,7 +294,7 @@
           >
             <path d="M13 2 4.5 14H10l-1 8L17.5 10H12z" />
           </svg>
-          <span class="label">自定义功能</span>
+          <span class="label" data-i18n="actions">自定义功能</span>
         </button>
 
         <button
@@ -320,7 +320,7 @@
               d="M12 2.5v3M12 18.5v3M21.5 12h-3M5.5 12h-3M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1M18.7 18.7l-2.1-2.1M7.4 7.4 5.3 5.3"
             />
           </svg>
-          <span class="label">设置</span>
+          <span class="label" data-i18n="settings">设置</span>
         </button>
       </div>
 
@@ -343,7 +343,7 @@
           <path d="M12 3v9" />
           <path d="M6.5 6.5a8 8 0 1 0 11 0" />
         </svg>
-        <span class="label">退出 CraftingTable</span>
+        <span class="label" data-i18n="quit">退出 CraftingTable</span>
       </button>
     </nav>
 
@@ -359,6 +359,42 @@
           // localStorage 不可用时等待 Rust 注入
         }
       })()
+
+      // Rust 每次显示前注入当前语言；未注入时保持中文
+      var MESSAGES = {
+        'zh-CN': {
+          title: 'CraftingTable 菜单',
+          subtitle: '临时工作台',
+          notes: '备忘',
+          files: '文件',
+          clipboard: '剪贴板',
+          actions: '自定义功能',
+          settings: '设置',
+          quit: '退出 CraftingTable',
+        },
+        'en-US': {
+          title: 'CraftingTable Menu',
+          subtitle: 'Scratchpad',
+          notes: 'Notes',
+          files: 'Files',
+          clipboard: 'Clipboard',
+          actions: 'Quick actions',
+          settings: 'Settings',
+          quit: 'Quit CraftingTable',
+        },
+      }
+
+      window.applyLanguage = function (language) {
+        var messages = MESSAGES[language] || MESSAGES['zh-CN']
+        document.documentElement.lang = language === 'en-US' ? 'en' : 'zh-CN'
+        document.title = messages.title
+        document.querySelectorAll('[data-i18n]').forEach(function (el) {
+          var text = messages[el.dataset.i18n]
+          if (typeof text === 'string') {
+            el.textContent = text
+          }
+        })
+      }
 
       var busy = false
       function run(action) {

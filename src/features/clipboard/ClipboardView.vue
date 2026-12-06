@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import { clearClipboard, copyClipboard, listClipboard } from '../../lib/api'
+import { t } from '../../lib/i18n'
 import type { ClipItem } from '../../lib/types'
 import { useSettingsStore } from '../../stores/settings'
 
@@ -22,19 +23,25 @@ const hasItems = computed(() => items.value.length > 0)
 let selectTimer = -1
 let unlistenClipboardUpdated = () => {}
 
-function showError(action: string, error: unknown) {
+function showError(actionZh: string, actionEn: string, error: unknown) {
   const detail = error instanceof Error ? error.message : String(error)
-  errorMessage.value = `${action}：${detail}`
-  console.warn(`[clipboard] ${action}`, error)
+  errorMessage.value = t(
+    `${actionZh}：{detail}`,
+    `${actionEn}: {detail}`,
+    { detail },
+  )
+  console.warn(`[clipboard] ${actionZh}`, error)
 }
 
 function formatClipTime(timestamp: number): string {
   const diff = Date.now() - timestamp
   if (diff < 60_000) {
-    return '刚刚'
+    return t('刚刚', 'Just now')
   }
   if (diff < 3_600_000) {
-    return `${Math.floor(diff / 60_000)} 分钟前`
+    return t('{count} 分钟前', '{count} minutes ago', {
+      count: Math.floor(diff / 60_000),
+    })
   }
 
   const date = new Date(timestamp)
@@ -54,7 +61,11 @@ async function loadClipboard() {
   try {
     items.value = await listClipboard()
   } catch (error) {
-    showError('加载剪贴板历史失败', error)
+    showError(
+      '加载剪贴板历史失败',
+      'Failed to load clipboard history',
+      error,
+    )
   }
 }
 
@@ -86,7 +97,7 @@ async function copyItem(item: ClipItem) {
     await copyClipboard(item.id, settingsStore.settings.clipboardAutoPaste)
     markSelected(item.id)
   } catch (error) {
-    showError('复制到剪贴板失败', error)
+    showError('复制到剪贴板失败', 'Failed to copy to clipboard', error)
   } finally {
     copyingId.value = null
   }
@@ -110,7 +121,11 @@ async function confirmClearAction() {
     await clearClipboard()
     await loadClipboard()
   } catch (error) {
-    showError('清空剪贴板历史失败', error)
+    showError(
+      '清空剪贴板历史失败',
+      'Failed to clear clipboard history',
+      error,
+    )
   } finally {
     busy.value = false
   }
@@ -134,14 +149,18 @@ onUnmounted(() => {
 <template>
   <section class="clipboard-view">
     <header class="clipboard-toolbar">
-      <span class="clipboard-count">最近 {{ items.length }} 条</span>
+      <span class="clipboard-count">{{
+        t('最近 {count} 条', 'Recent items: {count}', {
+          count: items.length,
+        })
+      }}</span>
       <button
         type="button"
         class="clear-btn"
         :disabled="!hasItems || busy"
         @click="requestClear"
       >
-        清空
+        {{ t('清空', 'Clear') }}
       </button>
     </header>
 
@@ -153,8 +172,8 @@ onUnmounted(() => {
       <button
         type="button"
         class="error-close"
-        title="关闭"
-        aria-label="关闭错误提示"
+        :title="t('关闭', 'Close')"
+        :aria-label="t('关闭错误提示', 'Dismiss error')"
         @click="errorMessage = ''"
       >
         ×
@@ -204,7 +223,7 @@ onUnmounted(() => {
         <path d="M9 4a3 3 0 0 1 6 0" />
         <path d="M9 11h6M9 15h6" />
       </svg>
-      <p>复制任意文本后会自动出现在这里</p>
+      <p>{{ t('复制任意文本后会自动出现在这里', 'Copy any text and it will show up here') }}</p>
     </div>
 
     <div
@@ -215,13 +234,17 @@ onUnmounted(() => {
         class="clear-card"
         role="dialog"
         aria-modal="true"
-        aria-label="确认清空剪贴板历史"
+        :aria-label="t('确认清空剪贴板历史', 'Confirm clearing clipboard history')"
       >
         <p class="clear-title">
-          清空全部 {{ items.length }} 条剪贴板历史？
+          {{
+            t('清空全部 {count} 条剪贴板历史？', 'Clear all {count} clipboard items?', {
+              count: items.length,
+            })
+          }}
         </p>
         <p class="clear-hint">
-          清空后无法恢复
+          {{ t('清空后无法恢复', 'This cannot be undone') }}
         </p>
         <div class="clear-actions">
           <button
@@ -229,14 +252,14 @@ onUnmounted(() => {
             class="plain-btn"
             @click="cancelClear"
           >
-            取消
+            {{ t('取消', 'Cancel') }}
           </button>
           <button
             type="button"
             class="danger-btn"
             @click="confirmClearAction"
           >
-            清空
+            {{ t('清空', 'Clear') }}
           </button>
         </div>
       </div>

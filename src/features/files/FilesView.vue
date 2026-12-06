@@ -20,6 +20,7 @@ import {
   stopShareFile,
   undoLast,
 } from '../../lib/api'
+import { t } from '../../lib/i18n'
 import type { AiFileGrouping, ShareInfo, TempFile } from '../../lib/types'
 import { useSettingsStore } from '../../stores/settings'
 import { useUiStore } from '../../stores/ui'
@@ -123,7 +124,10 @@ let suppressFileClick = false
 
 function showError(action: string, error: unknown) {
   const detail = error instanceof Error ? error.message : String(error)
-  errorMessage.value = `${action}：${detail}`
+  errorMessage.value = t('{action}：{detail}', '{action}: {detail}', {
+    action,
+    detail,
+  })
   console.warn(`[files] ${action}`, error)
 }
 
@@ -200,7 +204,7 @@ async function loadFiles() {
       confirmBatchDelete.value = false
     }
   } catch (error) {
-    showError('加载文件列表失败', error)
+    showError(t('加载文件列表失败', 'Failed to load files'), error)
   }
 }
 
@@ -237,7 +241,7 @@ async function confirmClearAction() {
     await clearFiles()
     await loadFiles()
   } catch (error) {
-    showError('清空文件列表失败', error)
+    showError(t('清空文件列表失败', 'Failed to clear files'), error)
   } finally {
     busy.value = false
   }
@@ -253,7 +257,7 @@ async function deleteFileAction(file: TempFile) {
     checkedIds.value = checkedIds.value.filter((id) => id !== file.id)
     await loadFiles()
   } catch (error) {
-    showError('移除文件索引失败', error)
+    showError(t('移除文件索引失败', 'Failed to remove file from list'), error)
   } finally {
     deletingId.value = null
   }
@@ -285,7 +289,7 @@ async function confirmBatchDeleteAction() {
     checkedIds.value = checkedIds.value.filter((id) => !ids.includes(id))
     await loadFiles()
   } catch (error) {
-    showError('批量移除文件索引失败', error)
+    showError(t('批量移除文件索引失败', 'Failed to remove selected files'), error)
   } finally {
     busy.value = false
   }
@@ -312,7 +316,7 @@ async function requestAiGrouping() {
 
 function formatShareExpiry(timestamp: number): string {
   if (timestamp <= 0) {
-    return '永久有效'
+    return t('永久有效', 'Permanent')
   }
   const date = new Date(timestamp)
   const now = new Date()
@@ -349,7 +353,7 @@ async function openShare() {
     return
   }
   if (checkedIds.value.length === 0) {
-    shareError.value = '请先勾选要分享的文件'
+    shareError.value = t('请先勾选要分享的文件', 'Select files to share first')
     return
   }
 
@@ -402,7 +406,10 @@ async function startSingleShare() {
 
   const minutes = Math.round(Number(shareMinutes.value))
   if (!sharePermanent.value && (!Number.isFinite(minutes) || minutes < 1 || minutes > 1440)) {
-    shareDurationError.value = '有效期需在 1–1440 分钟之间，或选择永久有效'
+    shareDurationError.value = t(
+      '有效期需在 1–1440 分钟之间，或选择永久有效',
+      'Validity must be 1–1440 minutes, or choose Permanent',
+    )
     return
   }
 
@@ -433,7 +440,7 @@ async function refreshShare() {
   try {
     await refreshShareStatus()
     if (!shareInfo.value) {
-      shareError.value = '分享已结束'
+      shareError.value = t('分享已结束', 'Sharing has ended')
     }
   } finally {
     shareRefreshing.value = false
@@ -483,7 +490,7 @@ async function copyShareLink(url: string) {
       copiedTimer = null
     }, 1500)
   } catch (error) {
-    shareError.value = '复制链接失败，请手动选择复制'
+    shareError.value = t('复制链接失败，请手动选择复制', 'Failed to copy link. Please copy it manually')
     console.warn('[files] 复制分享链接失败', error)
   }
 }
@@ -497,7 +504,7 @@ async function undoAction() {
     await undoLast()
     await loadFiles()
   } catch (error) {
-    showError('撤销失败', error)
+    showError(t('撤销失败', 'Undo failed'), error)
   } finally {
     busy.value = false
   }
@@ -572,7 +579,7 @@ async function openFileAction(file: TempFile) {
   try {
     await openFile(file.id)
   } catch (error) {
-    showError('打开文件失败', error)
+    showError(t('打开文件失败', 'Failed to open file'), error)
   }
 }
 
@@ -589,7 +596,10 @@ async function beginDrag(id: number, shift: boolean) {
     return
   }
   if (!iconPath.value) {
-    showError('拖出文件失败', new Error('拖拽图标尚未就绪'))
+    showError(
+      t('拖出文件失败', 'Failed to drag out file'),
+      new Error(t('拖拽图标尚未就绪', 'Drag icon is not ready yet')),
+    )
     return
   }
 
@@ -610,7 +620,12 @@ async function beginDrag(id: number, shift: boolean) {
       },
     )
   } catch (error) {
-    showError(shift ? '剪切文件失败' : '拖出文件失败', error)
+    showError(
+      shift
+        ? t('剪切文件失败', 'Failed to cut file')
+        : t('拖出文件失败', 'Failed to drag out file'),
+      error,
+    )
     // 剪切准备成功但启动拖拽失败时，丢弃挂起备份还原状态
     if (shift) {
       try {
@@ -676,9 +691,9 @@ onUnmounted(() => {
       <div class="files-summary">
         <span
           class="files-count"
-          :title="`单次最多导入 ${maxFiles} 个文件`"
+          :title="t('单次最多导入 {count} 个文件', 'Up to {count} files per import', { count: maxFiles })"
         >
-          {{ files.length }} 个文件
+          {{ t('{count} 个文件', '{count} files', { count: files.length }) }}
         </span>
         <span class="files-total">{{ formatSize(totalSize) }}</span>
       </div>
@@ -689,20 +704,27 @@ onUnmounted(() => {
           class="share-btn"
           :class="{ active: shareInfo && sharedFileCount > 0 }"
           :disabled="busy"
-          title="通过局域网分享选中的文件（下载次数与有效期可在设置中配置）"
+          :title="t(
+            '通过局域网分享选中的文件（下载次数与有效期可在设置中配置）',
+            'Share selected files over LAN (download limit and validity are configurable in settings)',
+          )"
           @click="openShare"
         >
-          {{ shareInfo && sharedFileCount > 0 ? `分享中 · ${sharedFileCount} 个` : '分享所选' }}
+          {{ shareInfo && sharedFileCount > 0
+            ? t('分享中 · {count} 个', 'Sharing · {count}', { count: sharedFileCount })
+            : t('分享所选', 'Share selected') }}
         </button>
         <button
           v-if="aiEnabled"
           type="button"
           class="ai-btn"
           :disabled="busy || aiGroupLoading || !hasFiles"
-          :title="aiGrouping ? '重新请求 AI 分组' : '让 AI 按类型分组（仅改变展示）'"
+          :title="aiGrouping
+            ? t('重新请求 AI 分组', 'Request AI grouping again')
+            : t('让 AI 按类型分组（仅改变展示）', 'Group by type with AI (display only)')"
           @click="requestAiGrouping"
         >
-          {{ aiGroupLoading ? '分组中…' : 'AI 分组' }}
+          {{ aiGroupLoading ? t('分组中…', 'Grouping…') : t('AI 分组', 'AI grouping') }}
         </button>
         <button
           v-if="aiGrouping"
@@ -710,7 +732,7 @@ onUnmounted(() => {
           class="clear-btn"
           @click="aiGrouping = null"
         >
-          恢复列表
+          {{ t('恢复列表', 'Restore list') }}
         </button>
         <button
           v-if="checkedIds.length > 0"
@@ -719,7 +741,7 @@ onUnmounted(() => {
           :disabled="busy"
           @click="requestBatchDelete"
         >
-          删除所选 {{ checkedIds.length }}
+          {{ t('删除所选 {count}', 'Delete {count} selected', { count: checkedIds.length }) }}
         </button>
         <button
           type="button"
@@ -727,7 +749,7 @@ onUnmounted(() => {
           :disabled="!hasFiles || busy"
           @click="requestClear"
         >
-          清空
+          {{ t('清空', 'Clear') }}
         </button>
       </div>
     </header>
@@ -740,8 +762,8 @@ onUnmounted(() => {
       <button
         type="button"
         class="error-close"
-        title="关闭"
-        aria-label="关闭错误提示"
+        :title="t('关闭', 'Close')"
+        :aria-label="t('关闭错误提示', 'Dismiss error')"
         @click="errorMessage = ''"
       >
         ×
@@ -756,8 +778,8 @@ onUnmounted(() => {
       <button
         type="button"
         class="error-close"
-        title="关闭"
-        aria-label="关闭错误提示"
+        :title="t('关闭', 'Close')"
+        :aria-label="t('关闭错误提示', 'Dismiss error')"
         @click="aiError = ''"
       >
         ×
@@ -776,13 +798,13 @@ onUnmounted(() => {
           v-if="aiGrouping"
           class="ai-group-header"
         >
-          {{ group.label }} · {{ group.files.length }} 个
+          {{ group.label }} · {{ t('{count} 个', '{count} files', { count: group.files.length }) }}
         </div>
       <div
         v-for="file in group.files"
         :key="file.id"
         class="file-row"
-        :title="`${file.originalPath}\n点击打开，拖动可拖出`"
+        :title="`${file.originalPath}\n${t('点击打开，拖动可拖出', 'Click to open, drag to drag out')}`"
         @pointerdown="onRowPointerDown($event, file)"
         @click="openFileAction(file)"
       >
@@ -790,7 +812,7 @@ onUnmounted(() => {
           class="file-check"
           type="checkbox"
           :checked="checkedIds.includes(file.id)"
-          :aria-label="`选择文件 ${file.name}`"
+          :aria-label="t('选择文件 {name}', 'Select file {name}', { name: file.name })"
           @pointerdown.stop
           @click.stop
           @change="toggleCheck(file.id)"
@@ -843,21 +865,23 @@ onUnmounted(() => {
         <span class="file-meta">
           <span class="file-name">{{ file.name }}</span>
           <span class="file-sub">
-            {{ file.isDir ? '文件夹' : '文件' }} · {{ formatSize(file.size) }}
+            {{ file.isDir ? t('文件夹', 'Folder') : t('文件', 'File') }} · {{ formatSize(file.size) }}
           </span>
         </span>
         <span
           v-if="isFileSharing(file)"
           class="file-sharing"
-          title="正在通过局域网分享"
-        >分享中</span>
+          :title="t('正在通过局域网分享', 'Sharing over LAN')"
+        >{{ t('分享中', 'Sharing') }}</span>
         <span class="file-time">{{ formatCreatedAt(file.createdAt) }}</span>
         <button
           v-if="!file.isDir"
           type="button"
           class="file-share"
           :class="{ sharing: isFileSharing(file) }"
-          :title="isFileSharing(file) ? '正在分享，点击管理' : '单独分享此文件'"
+          :title="isFileSharing(file)
+            ? t('正在分享，点击管理', 'Sharing. Click to manage')
+            : t('单独分享此文件', 'Share this file')"
           :disabled="shareLoading"
           @pointerdown.stop
           @click.stop="shareSingle(file)"
@@ -894,7 +918,7 @@ onUnmounted(() => {
         <button
           type="button"
           class="file-delete"
-          title="删除临时文件"
+          :title="t('删除临时文件', 'Delete temporary file')"
           :disabled="deletingId === file.id"
           @pointerdown.stop
           @click.stop="deleteFileAction(file)"
@@ -939,7 +963,7 @@ onUnmounted(() => {
         <path d="M7 10l5 5 5-5" />
         <path d="M4 19h16" />
       </svg>
-      <p>把文件拖进窗口，或从桌面拖到右边缘 · 单次最多 {{ maxFiles }} 个</p>
+      <p>{{ t('把文件拖进窗口，或从桌面拖到右边缘 · 单次最多 {count} 个', 'Drag files into the window, or to the right edge from the desktop · Up to {count} per import', { count: maxFiles }) }}</p>
     </div>
 
     <div
@@ -950,13 +974,13 @@ onUnmounted(() => {
         class="clear-card"
         role="dialog"
         aria-modal="true"
-        aria-label="确认清空临时文件"
+        :aria-label="t('确认清空临时文件', 'Clear temporary files?')"
       >
         <p class="clear-title">
-          清空 {{ files.length }} 个文件索引？
+          {{ t('清空 {count} 个文件索引？', 'Clear {count} file entries?', { count: files.length }) }}
         </p>
         <p class="clear-hint">
-          只移除索引，不会删除源文件；可 Ctrl+Z 撤销
+          {{ t('只移除索引，不会删除源文件；可 Ctrl+Z 撤销', 'Only the entries are removed, not the source files. Press Ctrl+Z to undo') }}
         </p>
         <div class="clear-actions">
           <button
@@ -964,14 +988,14 @@ onUnmounted(() => {
             class="plain-btn"
             @click="cancelClear"
           >
-            取消
+            {{ t('取消', 'Cancel') }}
           </button>
           <button
             type="button"
             class="danger-btn"
             @click="confirmClearAction"
           >
-            清空
+            {{ t('清空', 'Clear') }}
           </button>
         </div>
       </div>
@@ -985,13 +1009,13 @@ onUnmounted(() => {
         class="clear-card"
         role="dialog"
         aria-modal="true"
-        aria-label="确认删除所选文件索引"
+        :aria-label="t('确认删除所选文件索引', 'Delete selected file entries?')"
       >
         <p class="clear-title">
-          删除所选 {{ checkedIds.length }} 个文件索引？
+          {{ t('删除所选 {count} 个文件索引？', 'Delete {count} selected file entries?', { count: checkedIds.length }) }}
         </p>
         <p class="clear-hint">
-          只移除索引，不会删除源文件；可 Ctrl+Z 撤销
+          {{ t('只移除索引，不会删除源文件；可 Ctrl+Z 撤销', 'Only the entries are removed, not the source files. Press Ctrl+Z to undo') }}
         </p>
         <div class="clear-actions">
           <button
@@ -999,14 +1023,14 @@ onUnmounted(() => {
             class="plain-btn"
             @click="confirmBatchDelete = false"
           >
-            取消
+            {{ t('取消', 'Cancel') }}
           </button>
           <button
             type="button"
             class="danger-btn"
             @click="confirmBatchDeleteAction"
           >
-            删除
+            {{ t('删除', 'Delete') }}
           </button>
         </div>
       </div>
@@ -1020,10 +1044,10 @@ onUnmounted(() => {
         class="share-card"
         role="dialog"
         aria-modal="true"
-        aria-label="设置文件分享时长"
+        :aria-label="t('设置文件分享时长', 'Set file share duration')"
       >
         <p class="clear-title">
-          分享文件
+          {{ t('分享文件', 'Share file') }}
         </p>
         <p
           class="share-file-target"
@@ -1032,7 +1056,7 @@ onUnmounted(() => {
           {{ shareDurationFile?.name }}
         </p>
         <div class="share-duration-row">
-          <label for="share-minutes">有效期</label>
+          <label for="share-minutes">{{ t('有效期', 'Validity') }}</label>
           <input
             id="share-minutes"
             v-model.number="shareMinutes"
@@ -1042,7 +1066,7 @@ onUnmounted(() => {
             max="1440"
             :disabled="sharePermanent || shareLoading"
           >
-          <span>分钟</span>
+          <span>{{ t('分钟', 'min') }}</span>
         </div>
         <label class="share-duration-check">
           <input
@@ -1050,10 +1074,10 @@ onUnmounted(() => {
             type="checkbox"
             :disabled="shareLoading"
           >
-          永久有效
+          {{ t('永久有效', 'Permanent') }}
         </label>
         <p class="clear-hint">
-          仅影响这一个文件；已有分享中的其他文件链接保持不变。
+          {{ t('仅影响这一个文件；已有分享中的其他文件链接保持不变。', 'Affects only this file. Links of other shared files remain unchanged.') }}
         </p>
         <p
           v-if="shareDurationError"
@@ -1065,7 +1089,7 @@ onUnmounted(() => {
           v-if="shareLoading"
           class="clear-hint"
         >
-          正在启动分享服务…
+          {{ t('正在启动分享服务…', 'Starting share service…') }}
         </p>
         <div class="clear-actions">
           <button
@@ -1074,7 +1098,7 @@ onUnmounted(() => {
             :disabled="shareLoading"
             @click="closeShareDuration"
           >
-            取消
+            {{ t('取消', 'Cancel') }}
           </button>
           <button
             type="button"
@@ -1082,7 +1106,7 @@ onUnmounted(() => {
             :disabled="shareLoading"
             @click="startSingleShare"
           >
-            {{ shareLoading ? '处理中…' : '开始分享' }}
+            {{ shareLoading ? t('处理中…', 'Working…') : t('开始分享', 'Start sharing') }}
           </button>
         </div>
       </div>
@@ -1096,17 +1120,17 @@ onUnmounted(() => {
         class="share-card"
         role="dialog"
         aria-modal="true"
-        aria-label="局域网分享"
+        :aria-label="t('局域网分享', 'LAN sharing')"
       >
         <p class="clear-title">
-          局域网分享
+          {{ t('局域网分享', 'LAN sharing') }}
         </p>
 
         <p
           v-if="shareLoading"
           class="clear-hint"
         >
-          正在启动分享服务…
+          {{ t('正在启动分享服务…', 'Starting share service…') }}
         </p>
         <p
           v-else-if="shareError"
@@ -1119,7 +1143,7 @@ onUnmounted(() => {
             {{ shareInfo.url }}
           </p>
           <p class="clear-hint">
-            每个文件按各自有效期失效；追加新文件不会影响其他文件的链接。
+            {{ t('每个文件按各自有效期失效；追加新文件不会影响其他文件的链接。', 'Each file expires on its own schedule. Adding new files does not affect links of other files.') }}
           </p>
           <div class="share-files">
             <div
@@ -1134,25 +1158,25 @@ onUnmounted(() => {
                 >{{ file.name }}</span>
                 <span class="share-file-expiry">
                   {{ file.expiresAt > 0
-                    ? `有效期至 ${formatShareExpiry(file.expiresAt)}`
-                    : '永久有效' }}
+                    ? t('有效期至 {time}', 'Expires {time}', { time: formatShareExpiry(file.expiresAt) })
+                    : t('永久有效', 'Permanent') }}
                 </span>
               </div>
               <span
                 v-if="isShareFileExpired(file.expiresAt)"
                 class="share-used"
-              >已过期</span>
+              >{{ t('已过期', 'Expired') }}</span>
               <span
                 v-else-if="file.used"
                 class="share-used"
-              >已使用</span>
+              >{{ t('已使用', 'Used') }}</span>
               <button
                 v-else
                 type="button"
                 class="macro-btn"
                 @click="copyShareLink(file.url)"
               >
-                {{ copiedShareUrl === file.url ? '已复制' : '复制链接' }}
+                {{ copiedShareUrl === file.url ? t('已复制', 'Copied') : t('复制链接', 'Copy link') }}
               </button>
               <button
                 type="button"
@@ -1160,15 +1184,23 @@ onUnmounted(() => {
                 :disabled="shareStoppingId !== null"
                 @click="stopSingleShare(file.id)"
               >
-                {{ shareStoppingId === file.id ? '停止中…' : '停止' }}
+                {{ shareStoppingId === file.id ? t('停止中…', 'Stopping…') : t('停止', 'Stop') }}
               </button>
             </div>
           </div>
           <p class="clear-hint">
-            停止单个文件后，该文件链接立即失效，其他文件不受影响。
+            {{ t('停止单个文件后，该文件链接立即失效，其他文件不受影响。', 'Stopping a single file invalidates its link immediately; other files are unaffected.') }}
           </p>
           <p class="clear-hint">
-            {{ shareInfo.oneTime ? '每个链接仅能下载一次' : '链接在有效期内可重复下载' }}；文件只在本机与局域网内传输。
+            {{ t(
+              '{mode}；文件只在本机与局域网内传输。',
+              '{mode}; files are transferred only between this device and your LAN.',
+              {
+                mode: shareInfo.oneTime
+                  ? t('每个链接仅能下载一次', 'each link can be downloaded once')
+                  : t('链接在有效期内可重复下载', 'links can be downloaded repeatedly while valid'),
+              },
+            ) }}
           </p>
           <div class="clear-actions">
             <button
@@ -1177,21 +1209,21 @@ onUnmounted(() => {
               :disabled="shareRefreshing"
               @click="refreshShare"
             >
-              {{ shareRefreshing ? '刷新中…' : '刷新状态' }}
+              {{ shareRefreshing ? t('刷新中…', 'Refreshing…') : t('刷新状态', 'Refresh status') }}
             </button>
             <button
               type="button"
               class="plain-btn"
               @click="shareOpen = false"
             >
-              关闭
+              {{ t('关闭', 'Close') }}
             </button>
             <button
               type="button"
               class="danger-btn"
               @click="stopShareAction"
             >
-              停止分享
+              {{ t('停止分享', 'Stop sharing') }}
             </button>
           </div>
         </template>
@@ -1204,7 +1236,7 @@ onUnmounted(() => {
             class="plain-btn"
             @click="shareOpen = false"
           >
-            关闭
+            {{ t('关闭', 'Close') }}
           </button>
         </div>
       </div>

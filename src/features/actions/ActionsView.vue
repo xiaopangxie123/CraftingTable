@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import {
   createQuickAction,
   deleteQuickAction,
@@ -7,6 +7,7 @@ import {
   runQuickAction,
   updateQuickAction,
 } from '../../lib/api'
+import { t } from '../../lib/i18n'
 import type { QuickAction, QuickActionType } from '../../lib/types'
 
 interface ActionDraft {
@@ -30,17 +31,20 @@ function toggleView() {
   pendingDeleteId.value = null
 }
 
-const typeLabels: Record<QuickActionType, string> = {
-  run_command: '命令',
-  open_url: '网页',
-  open_path: '文件/软件',
-}
+const typeLabels = computed<Record<QuickActionType, string>>(() => ({
+  run_command: t('命令', 'Command'),
+  open_url: t('网页', 'Web'),
+  open_path: t('文件/软件', 'File/App'),
+}))
 
-const placeholders: Record<QuickActionType, string> = {
-  run_command: '例如：notepad.exe 或 start https://example.com',
+const placeholders = computed<Record<QuickActionType, string>>(() => ({
+  run_command: t(
+    '例如：notepad.exe 或 start https://example.com',
+    'e.g. notepad.exe or start https://example.com',
+  ),
   open_url: 'https://example.com',
   open_path: 'C:\\Program Files\\App\\App.exe',
-}
+}))
 
 function errorText(error: unknown, fallback: string): string {
   if (error instanceof Error) {
@@ -58,7 +62,10 @@ async function loadActions() {
       pendingDeleteId.value = null
     }
   } catch (error) {
-    errorMessage.value = errorText(error, '读取自定义功能失败')
+    errorMessage.value = errorText(
+      error,
+      t('读取自定义功能失败', 'Failed to load quick actions'),
+    )
     console.warn('[actions] 读取失败', error)
   } finally {
     loading.value = false
@@ -100,11 +107,11 @@ async function saveAction() {
   errorMessage.value = ''
 
   if (!current.label.trim()) {
-    errorMessage.value = '请填写名称'
+    errorMessage.value = t('请填写名称', 'Please enter a name')
     return
   }
   if (!current.target.trim()) {
-    errorMessage.value = '请填写执行内容'
+    errorMessage.value = t('请填写执行内容', 'Please enter the target')
     return
   }
 
@@ -127,7 +134,10 @@ async function saveAction() {
     draft.value = null
     await loadActions()
   } catch (error) {
-    errorMessage.value = errorText(error, '保存自定义功能失败')
+    errorMessage.value = errorText(
+      error,
+      t('保存自定义功能失败', 'Failed to save quick action'),
+    )
     console.warn('[actions] 保存失败', error)
   } finally {
     saving.value = false
@@ -143,7 +153,10 @@ async function confirmDelete(id: number) {
     }
     await loadActions()
   } catch (error) {
-    errorMessage.value = errorText(error, '删除自定义功能失败')
+    errorMessage.value = errorText(
+      error,
+      t('删除自定义功能失败', 'Failed to delete quick action'),
+    )
     console.warn('[actions] 删除失败', error)
   }
 }
@@ -157,7 +170,10 @@ async function runAction(action: QuickAction) {
   try {
     await runQuickAction(action.id)
   } catch (error) {
-    errorMessage.value = errorText(error, '执行失败')
+    errorMessage.value = errorText(
+      error,
+      t('执行失败', 'Failed to run action'),
+    )
     console.warn('[actions] 执行失败', error)
   } finally {
     runningId.value = null
@@ -173,15 +189,27 @@ onMounted(() => {
   <section class="actions-view">
     <header class="actions-toolbar">
       <div class="actions-summary">
-        <span class="actions-count">{{ actions.length }} 个功能</span>
-        <span class="actions-hint">命令 / 网页 / 文件</span>
+        <span class="actions-count">{{
+          t('{count} 个功能', '{count} actions', { count: actions.length })
+        }}</span>
+        <span class="actions-hint">{{
+          t('命令 / 网页 / 文件', 'Command / Web / File')
+        }}</span>
       </div>
       <div class="toolbar-actions">
         <button
           type="button"
           class="view-toggle"
-          :title="viewMode === 'list' ? '切换为大图标' : '切换为列表'"
-          :aria-label="viewMode === 'list' ? '切换为大图标' : '切换为列表'"
+          :title="
+            viewMode === 'list'
+              ? t('切换为大图标', 'Switch to grid view')
+              : t('切换为列表', 'Switch to list view')
+          "
+          :aria-label="
+            viewMode === 'list'
+              ? t('切换为大图标', 'Switch to grid view')
+              : t('切换为列表', 'Switch to list view')
+          "
           @click="toggleView"
         >
           <svg
@@ -261,7 +289,7 @@ onMounted(() => {
           :disabled="saving"
           @click="startCreate"
         >
-          添加
+          {{ t('添加', 'Add') }}
         </button>
       </div>
     </header>
@@ -274,8 +302,8 @@ onMounted(() => {
       <button
         type="button"
         class="error-close"
-        title="关闭"
-        aria-label="关闭错误提示"
+        :title="t('关闭', 'Close')"
+        :aria-label="t('关闭错误提示', 'Dismiss error')"
         @click="errorMessage = ''"
       >
         ×
@@ -286,15 +314,20 @@ onMounted(() => {
       v-if="loading && actions.length === 0"
       class="actions-empty"
     >
-      <p>正在加载…</p>
+      <p>{{ t('正在加载…', 'Loading…') }}</p>
     </div>
     <div
       v-else-if="actions.length === 0 && !draft"
       class="actions-empty"
     >
-      <p>还没有自定义功能</p>
+      <p>{{ t('还没有自定义功能', 'No quick actions yet') }}</p>
       <p class="actions-empty-hint">
-        点击「添加」创建执行命令、打开网页或打开文件/软件的按钮
+        {{
+          t(
+            '点击「添加」创建执行命令、打开网页或打开文件/软件的按钮',
+            'Click "Add" to create a button that runs a command, opens a web page, or opens a file/app',
+          )
+        }}
       </p>
     </div>
 
@@ -325,7 +358,11 @@ onMounted(() => {
             :disabled="runningId !== null || saving"
             @click="runAction(action)"
           >
-            {{ runningId === action.id ? '执行中…' : '执行' }}
+            {{
+              runningId === action.id
+                ? t('执行中…', 'Running…')
+                : t('执行', 'Run')
+            }}
           </button>
           <button
             type="button"
@@ -333,7 +370,7 @@ onMounted(() => {
             :disabled="saving"
             @click="startEdit(action)"
           >
-            编辑
+            {{ t('编辑', 'Edit') }}
           </button>
           <template v-if="pendingDeleteId === action.id">
             <button
@@ -342,14 +379,14 @@ onMounted(() => {
               :disabled="saving"
               @click="confirmDelete(action.id)"
             >
-              确认
+              {{ t('确认', 'Confirm') }}
             </button>
             <button
               type="button"
               class="mini-btn"
               @click="pendingDeleteId = null"
             >
-              取消
+              {{ t('取消', 'Cancel') }}
             </button>
           </template>
           <button
@@ -359,7 +396,7 @@ onMounted(() => {
             :disabled="saving"
             @click="pendingDeleteId = action.id"
           >
-            删除
+            {{ t('删除', 'Delete') }}
           </button>
         </div>
       </div>
@@ -452,8 +489,8 @@ onMounted(() => {
           <button
             type="button"
             class="tile-btn"
-            title="编辑"
-            aria-label="编辑"
+            :title="t('编辑', 'Edit')"
+            :aria-label="t('编辑', 'Edit')"
             :disabled="saving"
             @click="startEdit(action)"
           >
@@ -475,8 +512,8 @@ onMounted(() => {
           <button
             type="button"
             class="tile-btn danger"
-            title="删除"
-            aria-label="删除"
+            :title="t('删除', 'Delete')"
+            :aria-label="t('删除', 'Delete')"
             :disabled="saving"
             @click="pendingDeleteId = action.id"
           >
@@ -501,14 +538,14 @@ onMounted(() => {
         <span
           v-if="runningId === action.id"
           class="tile-running"
-        >执行中…</span>
+        >{{ t('执行中…', 'Running…') }}</span>
 
         <div
           v-if="pendingDeleteId === action.id"
           class="tile-confirm"
           @click.stop
         >
-          <span>删除这个功能？</span>
+          <span>{{ t('删除这个功能？', 'Delete this action?') }}</span>
           <div class="tile-confirm-buttons">
             <button
               type="button"
@@ -516,14 +553,14 @@ onMounted(() => {
               :disabled="saving"
               @click="confirmDelete(action.id)"
             >
-              删除
+              {{ t('删除', 'Delete') }}
             </button>
             <button
               type="button"
               class="tile-confirm-btn"
               @click="pendingDeleteId = null"
             >
-              取消
+              {{ t('取消', 'Cancel') }}
             </button>
           </div>
         </div>
@@ -538,7 +575,7 @@ onMounted(() => {
         <label
           class="editor-label"
           for="quick-label"
-        >名称</label>
+        >{{ t('名称', 'Name') }}</label>
         <input
           id="quick-label"
           v-model="draft.label"
@@ -547,7 +584,7 @@ onMounted(() => {
           maxlength="32"
           autocomplete="off"
           spellcheck="false"
-          placeholder="例如：打开终端"
+          :placeholder="t('例如：打开终端', 'e.g. Open terminal')"
           :disabled="saving"
         >
       </div>
@@ -555,7 +592,7 @@ onMounted(() => {
         <label
           class="editor-label"
           for="quick-type"
-        >类型</label>
+        >{{ t('类型', 'Type') }}</label>
         <select
           id="quick-type"
           v-model="draft.actionType"
@@ -563,13 +600,13 @@ onMounted(() => {
           :disabled="saving"
         >
           <option value="run_command">
-            执行命令
+            {{ t('执行命令', 'Run command') }}
           </option>
           <option value="open_url">
-            打开网页
+            {{ t('打开网页', 'Open web page') }}
           </option>
           <option value="open_path">
-            打开文件/软件
+            {{ t('打开文件/软件', 'Open file/app') }}
           </option>
         </select>
       </div>
@@ -577,7 +614,7 @@ onMounted(() => {
         <label
           class="editor-label"
           for="quick-target"
-        >执行内容</label>
+        >{{ t('执行内容', 'Target') }}</label>
         <textarea
           id="quick-target"
           v-model="draft.target"
@@ -593,7 +630,7 @@ onMounted(() => {
           :disabled="saving"
           @click="cancelEdit"
         >
-          取消
+          {{ t('取消', 'Cancel') }}
         </button>
         <button
           type="button"
@@ -601,7 +638,7 @@ onMounted(() => {
           :disabled="saving"
           @click="saveAction"
         >
-          {{ saving ? '保存中…' : '保存' }}
+          {{ saving ? t('保存中…', 'Saving…') : t('保存', 'Save') }}
         </button>
       </div>
     </div>

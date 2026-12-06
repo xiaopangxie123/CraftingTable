@@ -1,11 +1,13 @@
 import { defineStore } from 'pinia'
 import { getSettings, saveSetting } from '../lib/api'
-import type { Settings, Theme } from '../lib/types'
+import { setLocale } from '../lib/i18n'
+import type { Language, Settings, Theme } from '../lib/types'
 
 /// 与后端模型保持一致的默认设置
 const DEFAULT_SETTINGS: Settings = {
   globalShortcut: 'Alt+Space',
   theme: 'system',
+  language: 'zh-CN',
   accentColor: '#6c5ce7',
   autoStart: false,
   clipboardLimit: 100,
@@ -61,8 +63,23 @@ export const useSettingsStore = defineStore('settings', {
       } finally {
         this.systemDark = systemThemeQuery.matches
         this.loaded = true
+        setLocale(this.settings.language)
         this.applyTheme()
       }
+    },
+
+    /// 持久化界面语言并立即切换；返回是否保存成功，供设置面板提示
+    async setLanguage(language: Language): Promise<boolean> {
+      let saved = true
+      try {
+        await saveSetting('language', language)
+      } catch (error) {
+        console.warn('保存语言设置失败', error)
+        saved = false
+      }
+      this.settings.language = language
+      setLocale(language)
+      return saved
     },
 
     /// 持久化主题后立即应用到文档；返回是否保存成功，供设置面板提示

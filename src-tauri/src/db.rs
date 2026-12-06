@@ -118,6 +118,10 @@ const MIGRATIONS: &[&str] = &[
     r#"
     INSERT OR IGNORE INTO settings (key, value) VALUES ('accent_color', '#6c5ce7');
     "#,
+    // v11：界面语言
+    r#"
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('language', 'zh-CN');
+    "#,
 ];
 
 /// 打开（或创建）数据库并执行迁移

@@ -165,8 +165,15 @@ fn notify_shutdown_failed(app: &AppHandle, detail: &str) {
     let result = app
         .notification()
         .builder()
-        .title("关机保护：升华失败")
-        .body(format!("已取消关机，临时便签仍保留。{detail}"))
+        .title(crate::i18n::tr(
+            "关机保护：升华失败",
+            "Shutdown guard: promote failed",
+        ))
+        .body(if crate::i18n::is_english() {
+            format!("Shutdown was cancelled and temporary notes are kept. {detail}")
+        } else {
+            format!("已取消关机，临时便签仍保留。{detail}")
+        })
         .show();
     if let Err(err) = result {
         log::warn!("发送关机保护失败通知失败：{err}");

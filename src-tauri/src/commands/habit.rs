@@ -268,11 +268,36 @@ fn mark_hint_shown(app: &AppHandle, day: &str) -> Result<(), String> {
 }
 
 fn feature_label(feature: &str) -> &str {
+    let english = crate::i18n::is_english();
     match feature {
-        "notes" => "备忘",
-        "files" => "文件",
-        "clipboard" => "剪贴板",
-        "actions" => "自定义功能",
+        "notes" => {
+            if english {
+                "Notes"
+            } else {
+                "备忘"
+            }
+        }
+        "files" => {
+            if english {
+                "Files"
+            } else {
+                "文件"
+            }
+        }
+        "clipboard" => {
+            if english {
+                "Clipboard"
+            } else {
+                "剪贴板"
+            }
+        }
+        "actions" => {
+            if english {
+                "Quick actions"
+            } else {
+                "自定义功能"
+            }
+        }
         _ => feature,
     }
 }
@@ -308,16 +333,23 @@ fn show_habit_hint(app: &AppHandle) -> Result<(), String> {
     }
 
     let label = feature_label(&feature);
-    let body = format!(
-        "这个时间你常打开「{label}」，按 {} 可以直接呼出。",
-        settings.shortcut
-    );
+    let body = if crate::i18n::is_english() {
+        format!(
+            "You often open {label} around this time. Press {} to summon it.",
+            settings.shortcut
+        )
+    } else {
+        format!(
+            "这个时间你常打开「{label}」，按 {} 可以直接呼出。",
+            settings.shortcut
+        )
+    };
 
     use tauri_plugin_notification::NotificationExt;
     if let Err(err) = app
         .notification()
         .builder()
-        .title("CraftingTable 使用习惯")
+        .title(crate::i18n::tr("CraftingTable 使用习惯", "CraftingTable habits"))
         .body(&body)
         .show()
     {

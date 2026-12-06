@@ -14,8 +14,10 @@ import {
   updateMacro,
   updateShortcut,
 } from '../../lib/api'
+import { t } from '../../lib/i18n'
 import type {
   HabitSummary,
+  Language,
   Macro,
   MacroAction,
   MacroActionType,
@@ -29,22 +31,35 @@ const settingsStore = useSettingsStore()
 
 const themeError = ref('')
 const accentError = ref('')
+const languageError = ref('')
+
+async function selectLanguage(language: Language) {
+  if (language === settingsStore.settings.language) {
+    return
+  }
+  const saved = await settingsStore.setLanguage(language)
+  languageError.value = saved
+    ? ''
+    : t('保存语言设置失败，请稍后重试', 'Failed to save language. Please try again.')
+}
 
 /// 预设主题色，兼顾浅色与深色主题下的可读性
 const accentPresets = [
-  { name: '紫罗兰', color: '#6c5ce7' },
-  { name: '靛蓝', color: '#4f46e5' },
-  { name: '海蓝', color: '#2563eb' },
-  { name: '青碧', color: '#0d9488' },
-  { name: '翠绿', color: '#16a34a' },
-  { name: '琥珀', color: '#d97706' },
-  { name: '珊瑚', color: '#ea580c' },
-  { name: '玫红', color: '#db2777' },
+  { name: '紫罗兰', enName: 'Violet', color: '#6c5ce7' },
+  { name: '靛蓝', enName: 'Indigo', color: '#4f46e5' },
+  { name: '海蓝', enName: 'Blue', color: '#2563eb' },
+  { name: '青碧', enName: 'Teal', color: '#0d9488' },
+  { name: '翠绿', enName: 'Green', color: '#16a34a' },
+  { name: '琥珀', enName: 'Amber', color: '#d97706' },
+  { name: '珊瑚', enName: 'Coral', color: '#ea580c' },
+  { name: '玫红', enName: 'Rose', color: '#db2777' },
 ]
 
 async function selectTheme(theme: Theme) {
   const saved = await settingsStore.setTheme(theme)
-  themeError.value = saved ? '' : '保存主题设置失败，请稍后重试'
+  themeError.value = saved
+    ? ''
+    : t('保存主题设置失败，请稍后重试', 'Failed to save theme. Please try again.')
 }
 
 async function selectAccent(color: string) {
@@ -52,7 +67,9 @@ async function selectAccent(color: string) {
     return
   }
   const saved = await settingsStore.setAccentColor(color)
-  accentError.value = saved ? '' : '保存主题色失败，请稍后重试'
+  accentError.value = saved
+    ? ''
+    : t('保存主题色失败，请稍后重试', 'Failed to save accent color. Please try again.')
 }
 
 /* ---------- 开机自启 ---------- */
@@ -75,7 +92,10 @@ async function onAutoStartChange(event: Event) {
     autoStartError.value = ''
   } catch (error) {
     input.checked = current
-    autoStartError.value = errorText(error, '保存开机自启设置失败')
+    autoStartError.value = errorText(
+      error,
+      t('保存开机自启设置失败', 'Failed to save startup setting'),
+    )
   } finally {
     savingAutoStart.value = false
   }
@@ -160,7 +180,10 @@ async function commitShortcut(shortcut: string) {
   } catch (error) {
     shortcutError.value = errorText(
       error,
-      '快捷键保存失败，请更换组合后重试',
+      t(
+        '快捷键保存失败，请更换组合后重试',
+        'Failed to save shortcut. Try a different combination.',
+      ),
     )
     console.warn('[settings] 更新快捷键失败', error)
   } finally {
@@ -189,7 +212,10 @@ function onRecordKeydown(event: KeyboardEvent) {
 
   const mainKey = resolveMainKey(event)
   if (!mainKey) {
-    shortcutError.value = '不支持的按键，请使用字母、数字、Space 或 F1-F12'
+    shortcutError.value = t(
+      '不支持的按键，请使用字母、数字、Space 或 F1-F12',
+      'Unsupported key. Use letters, numbers, Space, or F1-F12.',
+    )
     return
   }
   void commitShortcut(buildShortcut(event, mainKey))
@@ -209,7 +235,7 @@ function stopRecording() {
 
 const shortcutDisplay = computed(() =>
   recording.value
-    ? '请按下新快捷键，Esc 取消'
+    ? t('请按下新快捷键，Esc 取消', 'Press a new shortcut, Esc to cancel')
     : settingsStore.settings.globalShortcut,
 )
 
@@ -248,11 +274,15 @@ const savingUiScale = ref(false)
 
 const edgeZoneOffsetLabel = computed(() => {
   if (edgeZoneOffsetPercent.value === 0) {
-    return '居中'
+    return t('居中', 'Center')
   }
   return edgeZoneOffsetPercent.value < 0
-    ? `上移 ${Math.abs(edgeZoneOffsetPercent.value)}%`
-    : `下移 ${edgeZoneOffsetPercent.value}%`
+    ? t('上移 {offset}%', '{offset}% up', {
+        offset: Math.abs(edgeZoneOffsetPercent.value),
+      })
+    : t('下移 {offset}%', '{offset}% down', {
+        offset: edgeZoneOffsetPercent.value,
+      })
 })
 
 watch(
@@ -303,7 +333,10 @@ async function commitEdgeSenseWidth() {
   const next = parseEdgeInteger(edgeSenseWidth.value, 1, 64)
   if (next === null) {
     edgeSenseWidth.value = current
-    edgeWidthError.value = '感应区宽度需为 1 到 64 的整数'
+    edgeWidthError.value = t(
+      '感应区宽度需为 1 到 64 的整数',
+      'Edge zone width must be an integer from 1 to 64',
+    )
     return
   }
   if (next === current) {
@@ -320,7 +353,10 @@ async function commitEdgeSenseWidth() {
     edgeWidthError.value = ''
   } catch (error) {
     edgeSenseWidth.value = current
-    edgeWidthError.value = errorText(error, '保存感应区宽度失败')
+    edgeWidthError.value = errorText(
+      error,
+      t('保存感应区宽度失败', 'Failed to save edge zone width'),
+    )
     console.warn('[settings] 保存感应区宽度失败', error)
   } finally {
     savingEdgeWidth.value = false
@@ -335,7 +371,10 @@ async function commitEdgeTriggerDelayMs() {
   const next = parseEdgeInteger(edgeTriggerDelayMs.value, 0, 2000)
   if (next === null) {
     edgeTriggerDelayMs.value = current
-    edgeDelayError.value = '触发延迟需为 0 到 2000 的整数'
+    edgeDelayError.value = t(
+      '触发延迟需为 0 到 2000 的整数',
+      'Trigger delay must be an integer from 0 to 2000',
+    )
     return
   }
   if (next === current) {
@@ -352,7 +391,10 @@ async function commitEdgeTriggerDelayMs() {
     edgeDelayError.value = ''
   } catch (error) {
     edgeTriggerDelayMs.value = current
-    edgeDelayError.value = errorText(error, '保存触发延迟失败')
+    edgeDelayError.value = errorText(
+      error,
+      t('保存触发延迟失败', 'Failed to save trigger delay'),
+    )
     console.warn('[settings] 保存触发延迟失败', error)
   } finally {
     savingEdgeDelay.value = false
@@ -367,7 +409,10 @@ async function commitEdgeZoneOffset() {
   const next = parseEdgeInteger(edgeZoneOffsetPercent.value, -40, 40)
   if (next === null) {
     edgeZoneOffsetPercent.value = current
-    edgeZoneError.value = '触发区位置需为 -40 到 40 的整数'
+    edgeZoneError.value = t(
+      '触发区位置需为 -40 到 40 的整数',
+      'Trigger position must be an integer from -40 to 40',
+    )
     return
   }
   if (next === current) {
@@ -384,7 +429,10 @@ async function commitEdgeZoneOffset() {
     edgeZoneError.value = ''
   } catch (error) {
     edgeZoneOffsetPercent.value = current
-    edgeZoneError.value = errorText(error, '保存触发区位置失败')
+    edgeZoneError.value = errorText(
+      error,
+      t('保存触发区位置失败', 'Failed to save trigger position'),
+    )
     console.warn('[settings] 保存触发区位置失败', error)
   } finally {
     savingEdgeZone.value = false
@@ -399,7 +447,10 @@ async function commitUiScale() {
   const next = parseEdgeInteger(uiScalePercent.value, 80, 140)
   if (next === null) {
     uiScalePercent.value = current
-    uiScaleError.value = '界面缩放需为 80 到 140 的整数'
+    uiScaleError.value = t(
+      '界面缩放需为 80 到 140 的整数',
+      'UI scale must be an integer from 80 to 140',
+    )
     return
   }
   if (next === current) {
@@ -416,7 +467,10 @@ async function commitUiScale() {
     uiScaleError.value = ''
   } catch (error) {
     uiScalePercent.value = current
-    uiScaleError.value = errorText(error, '保存界面缩放失败')
+    uiScaleError.value = errorText(
+      error,
+      t('保存界面缩放失败', 'Failed to save UI scale'),
+    )
     console.warn('[settings] 保存界面缩放失败', error)
   } finally {
     savingUiScale.value = false
@@ -453,7 +507,10 @@ async function commitClipboardLimit() {
   const next = parseLimit(clipboardLimit.value)
   if (next === null) {
     clipboardLimit.value = current
-    clipboardError.value = '剪贴板保留条数需为 10 到 1000 的整数'
+    clipboardError.value = t(
+      '剪贴板保留条数需为 10 到 1000 的整数',
+      'Clipboard history limit must be an integer from 10 to 1000',
+    )
     return
   }
   if (next === current) {
@@ -470,7 +527,10 @@ async function commitClipboardLimit() {
     clipboardError.value = ''
   } catch (error) {
     clipboardLimit.value = current
-    clipboardError.value = errorText(error, '保存剪贴板保留条数失败')
+    clipboardError.value = errorText(
+      error,
+      t('保存剪贴板保留条数失败', 'Failed to save clipboard limit'),
+    )
     console.warn('[settings] 保存剪贴板保留条数失败', error)
   } finally {
     savingLimit.value = false
@@ -529,7 +589,10 @@ async function saveAiText(
     aiStatus.value = ''
     return true
   } catch (error) {
-    aiError.value = errorText(error, '保存 AI 设置失败')
+    aiError.value = errorText(
+      error,
+      t('保存 AI 设置失败', 'Failed to save AI settings'),
+    )
     console.warn('[settings] 保存 AI 设置失败', error)
     return false
   } finally {
@@ -565,7 +628,10 @@ async function onAiEnabledChange(event: Event) {
     aiStatus.value = ''
   } catch (error) {
     input.checked = current
-    aiError.value = errorText(error, '保存 AI 开关失败')
+    aiError.value = errorText(
+      error,
+      t('保存 AI 开关失败', 'Failed to save AI toggle'),
+    )
     console.warn('[settings] 保存 AI 开关失败', error)
   } finally {
     savingAi.value = false
@@ -591,9 +657,14 @@ async function testAiConnection() {
   testingAi.value = true
   try {
     const reply = await aiTestConnection()
-    aiStatus.value = `连接成功：${reply}`
+    aiStatus.value = t('连接成功：{reply}', 'Connected: {reply}', {
+      reply,
+    })
   } catch (error) {
-    aiError.value = errorText(error, 'AI 连接测试失败')
+    aiError.value = errorText(
+      error,
+      t('AI 连接测试失败', 'AI connection test failed'),
+    )
     console.warn('[settings] AI 连接测试失败', error)
   } finally {
     testingAi.value = false
@@ -615,7 +686,10 @@ async function onAutoPasteChange(event: Event) {
     clipboardError.value = ''
   } catch (error) {
     input.checked = current
-    clipboardError.value = errorText(error, '保存自动粘贴设置失败')
+    clipboardError.value = errorText(
+      error,
+      t('保存自动粘贴设置失败', 'Failed to save auto-paste setting'),
+    )
     console.warn('[settings] 保存自动粘贴设置失败', error)
   } finally {
     savingAutoPaste.value = false
@@ -657,7 +731,10 @@ async function loadMacros() {
   try {
     macros.value = await listMacros()
   } catch (error) {
-    macrosError.value = errorText(error, '读取宏列表失败')
+    macrosError.value = errorText(
+      error,
+      t('读取宏列表失败', 'Failed to load macros'),
+    )
     console.warn('[settings] 读取宏列表失败', error)
   } finally {
     macrosLoading.value = false
@@ -786,7 +863,10 @@ function onMacroRecordKeydown(event: KeyboardEvent) {
 
   const mainKey = resolveMainKey(event)
   if (!mainKey) {
-    macrosError.value = '不支持的按键，请使用字母、数字、Space 或 F1-F12'
+    macrosError.value = t(
+      '不支持的按键，请使用字母、数字、Space 或 F1-F12',
+      'Unsupported key. Use letters, numbers, Space, or F1-F12.',
+    )
     return
   }
   if (macroDraft.value) {
@@ -815,15 +895,15 @@ async function saveMacro() {
   macrosError.value = ''
 
   if (!draft.name.trim()) {
-    macrosError.value = '请填写宏名称'
+    macrosError.value = t('请填写宏名称', 'Enter a macro name')
     return
   }
   if (!draft.shortcut.trim()) {
-    macrosError.value = '请录制快捷键'
+    macrosError.value = t('请录制快捷键', 'Record a shortcut')
     return
   }
   if (draft.actions.length === 0) {
-    macrosError.value = '请至少添加一个动作'
+    macrosError.value = t('请至少添加一个动作', 'Add at least one action')
     return
   }
 
@@ -844,7 +924,10 @@ async function saveMacro() {
     macroDraft.value = null
     await loadMacros()
   } catch (error) {
-    macrosError.value = errorText(error, '保存宏失败')
+    macrosError.value = errorText(
+      error,
+      t('保存宏失败', 'Failed to save macro'),
+    )
     console.warn('[settings] 保存宏失败', error)
   } finally {
     macroSaving.value = false
@@ -858,7 +941,10 @@ async function toggleMacroEnabled(macro: Macro) {
     macro.enabled = next
     macrosError.value = ''
   } catch (error) {
-    macrosError.value = errorText(error, '更新宏状态失败')
+    macrosError.value = errorText(
+      error,
+      t('更新宏状态失败', 'Failed to update macro status'),
+    )
     console.warn('[settings] 更新宏状态失败', error)
   }
 }
@@ -872,7 +958,10 @@ async function runMacroNow(macro: Macro) {
   try {
     await runMacro(macro.id)
   } catch (error) {
-    macrosError.value = errorText(error, '执行宏失败')
+    macrosError.value = errorText(
+      error,
+      t('执行宏失败', 'Failed to run macro'),
+    )
     console.warn('[settings] 执行宏失败', error)
   } finally {
     macroRunningId.value = null
@@ -888,7 +977,10 @@ async function confirmDeleteMacro(id: number) {
     }
     await loadMacros()
   } catch (error) {
-    macrosError.value = errorText(error, '删除宏失败')
+    macrosError.value = errorText(
+      error,
+      t('删除宏失败', 'Failed to delete macro'),
+    )
     console.warn('[settings] 删除宏失败', error)
   }
 }
@@ -950,7 +1042,10 @@ async function persistShareSetting(
 async function commitSharePort() {
   const parsed = Number.parseInt(sharePort.value, 10)
   if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
-    shareSettingsError.value = '端口需为 1024-65535 的整数'
+    shareSettingsError.value = t(
+      '端口需为 1024-65535 的整数',
+      'Port must be an integer from 1024 to 65535',
+    )
     sharePort.value = String(settingsStore.settings.sharePort)
     return
   }
@@ -962,14 +1057,17 @@ async function commitSharePort() {
     'share_port',
     String(parsed),
     () => settingsStore.updateLocal({ sharePort: parsed }),
-    '保存分享端口失败',
+    t('保存分享端口失败', 'Failed to save share port'),
   )
 }
 
 async function commitShareTtl() {
   const parsed = Number.parseInt(shareTtl.value, 10)
   if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1440) {
-    shareSettingsError.value = '有效期需为 1-1440 分钟'
+    shareSettingsError.value = t(
+      '有效期需为 1-1440 分钟',
+      'Expiry must be from 1 to 1440 minutes',
+    )
     shareTtl.value = String(settingsStore.settings.shareTtlMinutes)
     return
   }
@@ -981,7 +1079,7 @@ async function commitShareTtl() {
     'share_ttl_minutes',
     String(parsed),
     () => settingsStore.updateLocal({ shareTtlMinutes: parsed }),
-    '保存分享有效期失败',
+    t('保存分享有效期失败', 'Failed to save share expiry'),
   )
 }
 
@@ -996,7 +1094,7 @@ async function onShareOneTimeChange(event: Event) {
     'share_one_time',
     next ? 'true' : 'false',
     () => settingsStore.updateLocal({ shareOneTime: next }),
-    '保存“仅可下载一次”开关失败',
+    t('保存“仅可下载一次”开关失败', 'Failed to save the "download once" toggle'),
   )
   if (!saved) {
     input.checked = current
@@ -1014,7 +1112,7 @@ async function onSharePermanentChange(event: Event) {
     'share_permanent',
     next ? 'true' : 'false',
     () => settingsStore.updateLocal({ sharePermanent: next }),
-    '保存“永久有效”开关失败',
+    t('保存“永久有效”开关失败', 'Failed to save the "never expires" toggle'),
   )
   if (!saved) {
     input.checked = current
@@ -1032,7 +1130,7 @@ async function onShareTunnelChange(event: Event) {
     'share_tunnel_enabled',
     next ? 'true' : 'false',
     () => settingsStore.updateLocal({ shareTunnelEnabled: next }),
-    '保存公网隧道开关失败',
+    t('保存公网隧道开关失败', 'Failed to save public tunnel toggle'),
   )
   if (!saved) {
     input.checked = current
@@ -1049,18 +1147,18 @@ async function commitShareTunnelUrl() {
     'share_tunnel_url',
     trimmed,
     () => settingsStore.updateLocal({ shareTunnelUrl: trimmed }),
-    '保存隧道地址失败',
+    t('保存隧道地址失败', 'Failed to save tunnel address'),
   )
   shareTunnelUrl.value = trimmed
 }
 
 /* ---------- 使用习惯 ---------- */
 
-const FEATURE_LABELS: Record<string, string> = {
-  notes: '备忘',
-  files: '文件',
-  clipboard: '剪贴板',
-  actions: '自定义功能',
+const FEATURE_LABELS: Record<string, [string, string]> = {
+  notes: ['备忘', 'Notes'],
+  files: ['文件', 'Files'],
+  clipboard: ['剪贴板', 'Clipboard'],
+  actions: ['自定义功能', 'Custom actions'],
 }
 
 const habitSummary = ref<HabitSummary | null>(null)
@@ -1074,15 +1172,16 @@ const clearingHabit = ref(false)
 const topFeatureLabel = computed(() => {
   const feature = habitSummary.value?.topFeature
   if (!feature) {
-    return '暂无'
+    return t('暂无', 'None')
   }
-  return FEATURE_LABELS[feature] ?? feature
+  const label = FEATURE_LABELS[feature]
+  return label ? t(label[0], label[1]) : feature
 })
 
 const topHourLabel = computed(() => {
   const hour = habitSummary.value?.topHour
   if (hour === null || hour === undefined) {
-    return '暂无'
+    return t('暂无', 'None')
   }
   return `${String(hour).padStart(2, '0')}:00`
 })
@@ -1097,7 +1196,10 @@ async function loadHabitSummary() {
     habitSummary.value = await getHabitSummary()
     habitError.value = ''
   } catch (error) {
-    habitError.value = errorText(error, '读取习惯统计失败')
+    habitError.value = errorText(
+      error,
+      t('读取习惯统计失败', 'Failed to load usage habits'),
+    )
     console.warn('[settings] 读取习惯统计失败', error)
   } finally {
     habitLoading.value = false
@@ -1137,7 +1239,10 @@ async function onHabitStatsChange(event: Event) {
     confirmingClearHabit.value = false
   } catch (error) {
     input.checked = current
-    habitError.value = errorText(error, '保存习惯统计开关失败')
+    habitError.value = errorText(
+      error,
+      t('保存习惯统计开关失败', 'Failed to save usage stats toggle'),
+    )
     console.warn('[settings] 保存习惯统计开关失败', error)
   } finally {
     savingHabitStats.value = false
@@ -1159,7 +1264,10 @@ async function onHabitHintChange(event: Event) {
     habitError.value = ''
   } catch (error) {
     input.checked = current
-    habitError.value = errorText(error, '保存习惯提示开关失败')
+    habitError.value = errorText(
+      error,
+      t('保存习惯提示开关失败', 'Failed to save habit hint toggle'),
+    )
     console.warn('[settings] 保存习惯提示开关失败', error)
   } finally {
     savingHabitHint.value = false
@@ -1177,7 +1285,10 @@ async function confirmClearHabitStats() {
     habitError.value = ''
     await loadHabitSummary()
   } catch (error) {
-    habitError.value = errorText(error, '清空习惯统计失败')
+    habitError.value = errorText(
+      error,
+      t('清空习惯统计失败', 'Failed to clear usage stats'),
+    )
     console.warn('[settings] 清空习惯统计失败', error)
   } finally {
     clearingHabit.value = false
@@ -1190,17 +1301,17 @@ async function confirmClearHabitStats() {
     <aside
       v-if="uiStore.settingsOpen"
       class="settings-panel"
-      aria-label="设置"
+      :aria-label="t('设置', 'Settings')"
     >
       <header class="settings-header">
         <h2 class="settings-title">
-          设置
+          {{ t('设置', 'Settings') }}
         </h2>
         <button
           type="button"
           class="icon-btn"
-          title="关闭设置"
-          aria-label="关闭设置"
+          :title="t('关闭设置', 'Close settings')"
+          :aria-label="t('关闭设置', 'Close settings')"
           @click="uiStore.toggleSettings()"
         >
           <svg
@@ -1222,7 +1333,40 @@ async function confirmClearHabitStats() {
       <div class="settings-body">
         <section class="settings-section">
           <h3 class="settings-section-title">
-            快捷键
+            {{ t('语言', 'Language') }}
+          </h3>
+          <div class="segmented">
+            <button
+              type="button"
+              class="segmented-btn"
+              :class="{ active: settingsStore.settings.language === 'zh-CN' }"
+              @click="selectLanguage('zh-CN')"
+            >
+              中文
+            </button>
+            <button
+              type="button"
+              class="segmented-btn"
+              :class="{ active: settingsStore.settings.language === 'en-US' }"
+              @click="selectLanguage('en-US')"
+            >
+              English
+            </button>
+          </div>
+          <p
+            v-if="languageError"
+            class="settings-error"
+          >
+            {{ languageError }}
+          </p>
+          <p class="settings-hint">
+            {{ t('切换后立即生效。', 'Takes effect immediately.') }}
+          </p>
+        </section>
+
+        <section class="settings-section">
+          <h3 class="settings-section-title">
+            {{ t('快捷键', 'Shortcut') }}
           </h3>
           <div class="settings-row">
             <span
@@ -1238,7 +1382,7 @@ async function confirmClearHabitStats() {
               class="settings-action"
               @click="startRecording"
             >
-              修改
+              {{ t('修改', 'Edit') }}
             </button>
             <button
               v-else
@@ -1246,7 +1390,7 @@ async function confirmClearHabitStats() {
               class="settings-action"
               @click="stopRecording"
             >
-              取消
+              {{ t('取消', 'Cancel') }}
             </button>
           </div>
           <p
@@ -1259,14 +1403,14 @@ async function confirmClearHabitStats() {
 
         <section class="settings-section">
           <h3 class="settings-section-title">
-            启动
+            {{ t('启动', 'Startup') }}
           </h3>
           <div class="settings-row">
             <label
               class="settings-label"
               for="auto-start"
             >
-              开机自动启动
+              {{ t('开机自动启动', 'Launch at startup') }}
             </label>
             <input
               id="auto-start"
@@ -1278,7 +1422,12 @@ async function confirmClearHabitStats() {
             >
           </div>
           <p class="settings-hint">
-            登录 Windows 后自动在托盘启动 CraftingTable。
+            {{
+              t(
+                '登录 Windows 后自动在托盘启动 CraftingTable。',
+                'Starts CraftingTable in the tray after you sign in to Windows.',
+              )
+            }}
           </p>
           <p
             v-if="autoStartError"
@@ -1290,14 +1439,14 @@ async function confirmClearHabitStats() {
 
         <section class="settings-section">
           <h3 class="settings-section-title">
-            边缘触发
+            {{ t('边缘触发', 'Edge trigger') }}
           </h3>
           <div class="settings-row">
             <label
               class="settings-label"
               for="edge-sense-width"
             >
-              感应区宽度（px）
+              {{ t('感应区宽度（px）', 'Edge zone width (px)') }}
             </label>
             <input
               id="edge-sense-width"
@@ -1317,7 +1466,7 @@ async function confirmClearHabitStats() {
               class="settings-label"
               for="edge-trigger-delay"
             >
-              触发延迟（ms）
+              {{ t('触发延迟（ms）', 'Trigger delay (ms)') }}
             </label>
             <input
               id="edge-trigger-delay"
@@ -1337,7 +1486,7 @@ async function confirmClearHabitStats() {
               class="settings-label"
               for="edge-zone-offset"
             >
-              触发区上下位置
+              {{ t('触发区上下位置', 'Trigger zone position') }}
             </label>
             <div class="settings-slider-wrap">
               <input
@@ -1359,7 +1508,7 @@ async function confirmClearHabitStats() {
               class="settings-label"
               for="ui-scale"
             >
-              窗口与触发区缩放
+              {{ t('窗口与触发区缩放', 'Window and trigger zone scale') }}
             </label>
             <div class="settings-slider-wrap">
               <input
@@ -1401,20 +1550,25 @@ async function confirmClearHabitStats() {
             {{ uiScaleError }}
           </p>
           <p class="settings-hint">
-            修改后立即生效；缩放会同步调整主窗口尺寸与右侧触发区高度。
+            {{
+              t(
+                '修改后立即生效；缩放会同步调整主窗口尺寸与右侧触发区高度。',
+                'Changes apply immediately; scaling also adjusts the main window size and the trigger zone height.',
+              )
+            }}
           </p>
         </section>
 
         <section class="settings-section">
           <h3 class="settings-section-title">
-            剪贴板
+            {{ t('剪贴板', 'Clipboard') }}
           </h3>
           <div class="settings-row">
             <label
               class="settings-label"
               for="clipboard-limit"
             >
-              保留条数
+              {{ t('保留条数', 'History limit') }}
             </label>
             <input
               id="clipboard-limit"
@@ -1434,7 +1588,7 @@ async function confirmClearHabitStats() {
               class="settings-label"
               for="clipboard-auto-paste"
             >
-              自动粘贴
+              {{ t('自动粘贴', 'Auto paste') }}
             </label>
             <input
               id="clipboard-auto-paste"
@@ -1455,14 +1609,14 @@ async function confirmClearHabitStats() {
 
         <section class="settings-section">
           <h3 class="settings-section-title">
-            AI 整理
+            {{ t('AI 整理', 'AI organize') }}
           </h3>
           <div class="settings-row">
             <label
               class="settings-label"
               for="ai-enabled"
             >
-              启用 AI
+              {{ t('启用 AI', 'Enable AI') }}
             </label>
             <input
               id="ai-enabled"
@@ -1478,7 +1632,7 @@ async function confirmClearHabitStats() {
               class="settings-label"
               for="ai-endpoint"
             >
-              接口地址
+              {{ t('接口地址', 'Endpoint') }}
             </label>
             <input
               id="ai-endpoint"
@@ -1496,7 +1650,7 @@ async function confirmClearHabitStats() {
               class="settings-label"
               for="ai-model"
             >
-              模型
+              {{ t('模型', 'Model') }}
             </label>
             <input
               id="ai-model"
@@ -1521,7 +1675,7 @@ async function confirmClearHabitStats() {
               v-model="aiApiKey"
               class="text-input"
               type="password"
-              placeholder="留空表示无需鉴权"
+              :placeholder="t('留空表示无需鉴权', 'Leave blank if no auth required')"
               autocomplete="off"
               :disabled="savingAi"
               @change="commitAiApiKey"
@@ -1529,14 +1683,18 @@ async function confirmClearHabitStats() {
             >
           </div>
           <div class="settings-row">
-            <span class="settings-label">连接测试</span>
+            <span class="settings-label">{{ t('连接测试', 'Connection test') }}</span>
             <button
               type="button"
               class="settings-action"
               :disabled="testingAi || savingAi"
               @click="testAiConnection"
             >
-              {{ testingAi ? '测试中…' : '测试连接' }}
+              {{
+                testingAi
+                  ? t('测试中…', 'Testing…')
+                  : t('测试连接', 'Test connection')
+              }}
             </button>
           </div>
           <p
@@ -1552,14 +1710,19 @@ async function confirmClearHabitStats() {
             {{ aiStatus }}
           </p>
           <p class="settings-hint">
-            AI 默认关闭；仅在点击「AI 整理 / AI 分组」或「测试连接」时联网，Key 仅保存在本地数据库。
+            {{
+              t(
+                'AI 默认关闭；仅在点击「AI 整理 / AI 分组」或「测试连接」时联网，Key 仅保存在本地数据库。',
+                'AI is off by default. It only goes online when you click "AI organize / AI group" or "Test connection"; the key is stored only in the local database.',
+              )
+            }}
           </p>
         </section>
 
         <section class="settings-section">
           <div class="macros-header">
             <h3 class="settings-section-title">
-              宏
+              {{ t('宏', 'Macros') }}
             </h3>
             <button
               type="button"
@@ -1567,7 +1730,7 @@ async function confirmClearHabitStats() {
               :disabled="macroSaving"
               @click="startCreateMacro"
             >
-              新建宏
+              {{ t('新建宏', 'New macro') }}
             </button>
           </div>
 
@@ -1575,13 +1738,18 @@ async function confirmClearHabitStats() {
             v-if="macrosLoading"
             class="settings-hint"
           >
-            正在加载宏…
+            {{ t('正在加载宏…', 'Loading macros…') }}
           </p>
           <p
             v-else-if="macros.length === 0 && !macroDraft"
             class="settings-hint"
           >
-            还没有宏。宏可以把全局快捷键绑定到一组动作。
+            {{
+              t(
+                '还没有宏。宏可以把全局快捷键绑定到一组动作。',
+                'No macros yet. A macro binds a global shortcut to a set of actions.',
+              )
+            }}
           </p>
 
           <div
@@ -1602,7 +1770,7 @@ async function confirmClearHabitStats() {
                   class="settings-toggle"
                   type="checkbox"
                   :checked="macro.enabled"
-                  :aria-label="`启用宏 ${macro.name}`"
+                  :aria-label="t('启用宏 {name}', 'Enable macro {name}', { name: macro.name })"
                   @change="toggleMacroEnabled(macro)"
                 >
                 <button
@@ -1611,14 +1779,18 @@ async function confirmClearHabitStats() {
                   :disabled="macroRunningId !== null"
                   @click="runMacroNow(macro)"
                 >
-                  {{ macroRunningId === macro.id ? '执行中…' : '执行' }}
+                  {{
+                    macroRunningId === macro.id
+                      ? t('执行中…', 'Running…')
+                      : t('执行', 'Run')
+                  }}
                 </button>
                 <button
                   type="button"
                   class="macro-btn"
                   @click="startEditMacro(macro)"
                 >
-                  编辑
+                  {{ t('编辑', 'Edit') }}
                 </button>
                 <template v-if="pendingDeleteMacroId === macro.id">
                   <button
@@ -1626,14 +1798,14 @@ async function confirmClearHabitStats() {
                     class="macro-btn danger"
                     @click="confirmDeleteMacro(macro.id)"
                   >
-                    确认
+                    {{ t('确认', 'Confirm') }}
                   </button>
                   <button
                     type="button"
                     class="macro-btn"
                     @click="pendingDeleteMacroId = null"
                   >
-                    取消
+                    {{ t('取消', 'Cancel') }}
                   </button>
                 </template>
                 <button
@@ -1642,7 +1814,7 @@ async function confirmClearHabitStats() {
                   class="macro-btn danger"
                   @click="pendingDeleteMacroId = macro.id"
                 >
-                  删除
+                  {{ t('删除', 'Delete') }}
                 </button>
               </div>
             </div>
@@ -1657,27 +1829,27 @@ async function confirmClearHabitStats() {
                 class="settings-label"
                 for="macro-name"
               >
-                名称
+                {{ t('名称', 'Name') }}
               </label>
               <input
                 id="macro-name"
                 v-model="macroDraft.name"
                 class="text-input"
                 type="text"
-                placeholder="例如：记录灵感"
+                :placeholder="t('例如：记录灵感', 'e.g. Capture idea')"
                 :disabled="macroSaving"
               >
             </div>
             <div class="settings-row">
-              <span class="settings-label">快捷键</span>
+              <span class="settings-label">{{ t('快捷键', 'Shortcut') }}</span>
               <span
                 class="shortcut-display"
                 :class="{ recording: recordingMacro }"
               >
                 {{
                   recordingMacro
-                    ? '请按下快捷键，Esc 取消'
-                    : macroDraft.shortcut || '未录制'
+                    ? t('请按下快捷键，Esc 取消', 'Press a shortcut, Esc to cancel')
+                    : macroDraft.shortcut || t('未录制', 'Not recorded')
                 }}
               </span>
               <button
@@ -1687,7 +1859,7 @@ async function confirmClearHabitStats() {
                 :disabled="macroSaving"
                 @click="startMacroRecording"
               >
-                录制
+                {{ t('录制', 'Record') }}
               </button>
               <button
                 v-else
@@ -1695,34 +1867,34 @@ async function confirmClearHabitStats() {
                 class="settings-action"
                 @click="stopMacroRecording"
               >
-                取消
+                {{ t('取消', 'Cancel') }}
               </button>
             </div>
 
             <div class="macro-actions-header">
-              <span class="settings-section-title">动作</span>
+              <span class="settings-section-title">{{ t('动作', 'Actions') }}</span>
               <select
                 class="macro-type-select"
                 :disabled="macroSaving"
                 @change="onAddActionType"
               >
                 <option value="">
-                  + 添加动作
+                  {{ t('+ 添加动作', '+ Add action') }}
                 </option>
                 <option value="write_note">
-                  写临时便签
+                  {{ t('写临时便签', 'Write note') }}
                 </option>
                 <option value="move_file">
-                  移动文件
+                  {{ t('移动文件', 'Move file') }}
                 </option>
                 <option value="set_clipboard">
-                  写剪贴板
+                  {{ t('写剪贴板', 'Set clipboard') }}
                 </option>
                 <option value="open_url">
-                  打开链接
+                  {{ t('打开链接', 'Open URL') }}
                 </option>
                 <option value="run_command">
-                  执行命令
+                  {{ t('执行命令', 'Run command') }}
                 </option>
               </select>
             </div>
@@ -1739,19 +1911,19 @@ async function confirmClearHabitStats() {
                   :disabled="macroSaving"
                 >
                   <option value="write_note">
-                    写临时便签
+                    {{ t('写临时便签', 'Write note') }}
                   </option>
                   <option value="move_file">
-                    移动文件
+                    {{ t('移动文件', 'Move file') }}
                   </option>
                   <option value="set_clipboard">
-                    写剪贴板
+                    {{ t('写剪贴板', 'Set clipboard') }}
                   </option>
                   <option value="open_url">
-                    打开链接
+                    {{ t('打开链接', 'Open URL') }}
                   </option>
                   <option value="run_command">
-                    执行命令
+                    {{ t('执行命令', 'Run command') }}
                   </option>
                 </select>
                 <button
@@ -1760,7 +1932,7 @@ async function confirmClearHabitStats() {
                   :disabled="macroSaving"
                   @click="removeMacroAction(index)"
                 >
-                  移除
+                  {{ t('移除', 'Remove') }}
                 </button>
               </div>
 
@@ -1768,7 +1940,7 @@ async function confirmClearHabitStats() {
                 v-if="action.type === 'write_note'"
                 v-model="action.content"
                 class="macro-textarea"
-                placeholder="便签内容"
+                :placeholder="t('便签内容', 'Note content')"
                 :disabled="macroSaving"
               />
               <template v-else-if="action.type === 'move_file'">
@@ -1776,14 +1948,14 @@ async function confirmClearHabitStats() {
                   v-model="action.sourcePath"
                   class="text-input macro-field"
                   type="text"
-                  placeholder="源文件路径"
+                  :placeholder="t('源文件路径', 'Source file path')"
                   :disabled="macroSaving"
                 >
                 <input
                   v-model="action.targetDir"
                   class="text-input macro-field"
                   type="text"
-                  placeholder="目标目录"
+                  :placeholder="t('目标目录', 'Target folder')"
                   :disabled="macroSaving"
                 >
               </template>
@@ -1792,7 +1964,7 @@ async function confirmClearHabitStats() {
                 v-model="action.text"
                 class="text-input macro-field"
                 type="text"
-                placeholder="剪贴板文本"
+                :placeholder="t('剪贴板文本', 'Clipboard text')"
                 :disabled="macroSaving"
               >
               <input
@@ -1808,13 +1980,13 @@ async function confirmClearHabitStats() {
                   v-model="action.command"
                   class="text-input macro-field"
                   type="text"
-                  placeholder="命令（可执行文件）"
+                  :placeholder="t('命令（可执行文件）', 'Command (executable)')"
                   :disabled="macroSaving"
                 >
                 <textarea
                   v-model="action.argsText"
                   class="macro-textarea macro-field"
-                  placeholder="参数，每行一个"
+                  :placeholder="t('参数，每行一个', 'Arguments, one per line')"
                   :disabled="macroSaving"
                 />
               </template>
@@ -1824,10 +1996,15 @@ async function confirmClearHabitStats() {
               v-if="macroDraft.actions.length === 0"
               class="settings-hint"
             >
-              至少添加一个动作。
+              {{ t('至少添加一个动作。', 'Add at least one action.') }}
             </p>
             <p class="settings-hint">
-              执行命令每次都会弹窗确认；取消后跳过该动作。
+              {{
+                t(
+                  '执行命令每次都会弹窗确认；取消后跳过该动作。',
+                  'Run command asks for confirmation each time; cancel skips the action.',
+                )
+              }}
             </p>
 
             <p
@@ -1843,7 +2020,7 @@ async function confirmClearHabitStats() {
                 :disabled="macroSaving"
                 @click="cancelMacroEdit"
               >
-                取消
+                {{ t('取消', 'Cancel') }}
               </button>
               <button
                 type="button"
@@ -1851,7 +2028,9 @@ async function confirmClearHabitStats() {
                 :disabled="macroSaving"
                 @click="saveMacro"
               >
-                {{ macroSaving ? '保存中…' : '保存宏' }}
+                {{
+                  macroSaving ? t('保存中…', 'Saving…') : t('保存宏', 'Save macro')
+                }}
               </button>
             </div>
           </div>
@@ -1866,14 +2045,14 @@ async function confirmClearHabitStats() {
 
         <section class="settings-section">
           <h3 class="settings-section-title">
-            局域网共享
+            {{ t('局域网共享', 'LAN sharing') }}
           </h3>
           <div class="settings-row">
             <label
               class="settings-label"
               for="share-port"
             >
-              端口
+              {{ t('端口', 'Port') }}
             </label>
             <input
               id="share-port"
@@ -1892,7 +2071,7 @@ async function confirmClearHabitStats() {
               class="settings-label"
               for="share-ttl"
             >
-              有效期（分钟）
+              {{ t('有效期（分钟）', 'Expires in (min)') }}
             </label>
             <input
               id="share-ttl"
@@ -1911,7 +2090,7 @@ async function confirmClearHabitStats() {
               class="settings-label"
               for="share-one-time"
             >
-              仅可下载一次
+              {{ t('仅可下载一次', 'Download once') }}
             </label>
             <input
               id="share-one-time"
@@ -1927,7 +2106,7 @@ async function confirmClearHabitStats() {
               class="settings-label"
               for="share-permanent"
             >
-              永久有效
+              {{ t('永久有效', 'Never expires') }}
             </label>
             <input
               id="share-permanent"
@@ -1943,7 +2122,7 @@ async function confirmClearHabitStats() {
               class="settings-label"
               for="share-tunnel"
             >
-              公网隧道
+              {{ t('公网隧道', 'Public tunnel') }}
             </label>
             <input
               id="share-tunnel"
@@ -1959,14 +2138,14 @@ async function confirmClearHabitStats() {
               class="settings-label"
               for="share-tunnel-url"
             >
-              隧道地址
+              {{ t('隧道地址', 'Tunnel URL') }}
             </label>
             <input
               id="share-tunnel-url"
               v-model="shareTunnelUrl"
               class="text-input"
               type="url"
-              placeholder="仅保存，不发起连接"
+              :placeholder="t('仅保存，不发起连接', 'Saved only, no connection')"
               :disabled="savingShare"
               @change="commitShareTunnelUrl"
               @blur="commitShareTunnelUrl"
@@ -1982,26 +2161,34 @@ async function confirmClearHabitStats() {
             {{
               settingsStore.settings.shareTunnelEnabled
                 ? settingsStore.settings.shareTunnelUrl
-                  ? '公网隧道：未启用（P1 仅保存配置）'
-                  : '公网隧道：未配置'
-                : '仅局域网（未启用公网隧道）'
+                  ? t(
+                      '公网隧道：未启用（P1 仅保存配置）',
+                      'Public tunnel: not enabled (config only in P1)',
+                    )
+                  : t('公网隧道：未配置', 'Public tunnel: not configured')
+                : t('仅局域网（未启用公网隧道）', 'LAN only (public tunnel off)')
             }}
           </p>
           <p class="settings-hint">
-            修改端口或有效期后，需要停止并重新开始分享才会生效。
+            {{
+              t(
+                '修改端口或有效期后，需要停止并重新开始分享才会生效。',
+                'After changing the port or expiry, stop and restart sharing for the change to take effect.',
+              )
+            }}
           </p>
         </section>
 
         <section class="settings-section">
           <h3 class="settings-section-title">
-            使用习惯
+            {{ t('使用习惯', 'Usage habits') }}
           </h3>
           <div class="settings-row">
             <label
               class="settings-label"
               for="habit-stats"
             >
-              本地习惯统计
+              {{ t('本地习惯统计', 'Local usage stats') }}
             </label>
             <input
               id="habit-stats"
@@ -2013,14 +2200,19 @@ async function confirmClearHabitStats() {
             >
           </div>
           <p class="settings-hint">
-            只保存在本机 SQLite，不联网，最多保留 90 天。
+            {{
+              t(
+                '只保存在本机 SQLite，不联网，最多保留 90 天。',
+                'Stored only in local SQLite, never sent online, kept for up to 90 days.',
+              )
+            }}
           </p>
           <div class="settings-row">
             <label
               class="settings-label"
               for="habit-hint"
             >
-              使用习惯提示
+              {{ t('使用习惯提示', 'Habit hints') }}
             </label>
             <input
               id="habit-hint"
@@ -2032,7 +2224,12 @@ async function confirmClearHabitStats() {
             >
           </div>
           <p class="settings-hint">
-            关闭后不再提示；每天最多一次，仅在窗口隐藏时提醒。
+            {{
+              t(
+                '关闭后不再提示；每天最多一次，仅在窗口隐藏时提醒。',
+                'When off, hints stop; at most once a day, only while the window is hidden.',
+              )
+            }}
           </p>
 
           <template v-if="settingsStore.settings.habitStatsEnabled">
@@ -2041,28 +2238,28 @@ async function confirmClearHabitStats() {
                 v-if="habitLoading"
                 class="settings-hint"
               >
-                正在加载摘要…
+                {{ t('正在加载摘要…', 'Loading summary…') }}
               </p>
               <template v-else>
                 <div class="settings-row">
-                  <span class="settings-label">事件总数</span>
+                  <span class="settings-label">{{ t('事件总数', 'Total events') }}</span>
                   <span class="habit-value">{{ habitSummary?.eventCount ?? 0 }}</span>
                 </div>
                 <div class="settings-row">
-                  <span class="settings-label">最常用功能</span>
+                  <span class="settings-label">{{ t('最常用功能', 'Top feature') }}</span>
                   <span class="habit-value">{{ topFeatureLabel }}</span>
                 </div>
                 <div class="settings-row">
-                  <span class="settings-label">最常用时段</span>
+                  <span class="settings-label">{{ t('最常用时段', 'Top time') }}</span>
                   <span class="habit-value">{{ topHourLabel }}</span>
                 </div>
                 <div class="settings-row">
-                  <span class="settings-label">最常用另存为目录</span>
+                  <span class="settings-label">{{ t('最常用另存为目录', 'Top export folder') }}</span>
                   <span
                     class="habit-value"
                     :title="habitSummary?.topExportDir ?? ''"
                   >
-                    {{ habitSummary?.topExportDir || '暂无' }}
+                    {{ habitSummary?.topExportDir || t('暂无', 'None') }}
                   </span>
                 </div>
               </template>
@@ -2075,7 +2272,11 @@ async function confirmClearHabitStats() {
                   :disabled="clearingHabit"
                   @click="confirmClearHabitStats"
                 >
-                  {{ clearingHabit ? '清空中…' : '删除' }}
+                  {{
+                    clearingHabit
+                      ? t('清空中…', 'Clearing…')
+                      : t('删除', 'Delete')
+                  }}
                 </button>
                 <button
                   type="button"
@@ -2083,7 +2284,7 @@ async function confirmClearHabitStats() {
                   :disabled="clearingHabit"
                   @click="confirmingClearHabit = false"
                 >
-                  取消
+                  {{ t('取消', 'Cancel') }}
                 </button>
               </template>
               <button
@@ -2092,7 +2293,7 @@ async function confirmClearHabitStats() {
                 class="settings-action"
                 @click="confirmingClearHabit = true"
               >
-                清空统计数据
+                {{ t('清空统计数据', 'Clear stats') }}
               </button>
             </div>
           </template>
@@ -2107,7 +2308,7 @@ async function confirmClearHabitStats() {
 
         <section class="settings-section">
           <h3 class="settings-section-title">
-            外观主题
+            {{ t('外观主题', 'Appearance') }}
           </h3>
           <div class="segmented">
             <button
@@ -2118,7 +2319,7 @@ async function confirmClearHabitStats() {
               }"
               @click="selectTheme('system')"
             >
-              跟随系统
+              {{ t('跟随系统', 'System') }}
             </button>
             <button
               type="button"
@@ -2126,7 +2327,7 @@ async function confirmClearHabitStats() {
               :class="{ active: settingsStore.settings.theme === 'light' }"
               @click="selectTheme('light')"
             >
-              浅色
+              {{ t('浅色', 'Light') }}
             </button>
             <button
               type="button"
@@ -2134,7 +2335,7 @@ async function confirmClearHabitStats() {
               :class="{ active: settingsStore.settings.theme === 'dark' }"
               @click="selectTheme('dark')"
             >
-              深色
+              {{ t('深色', 'Dark') }}
             </button>
           </div>
           <p
@@ -2145,7 +2346,7 @@ async function confirmClearHabitStats() {
           </p>
 
           <div class="accent-picker">
-            <span class="settings-label">主题色</span>
+            <span class="settings-label">{{ t('主题色', 'Accent color') }}</span>
             <div class="accent-options">
               <button
                 v-for="preset in accentPresets"
@@ -2153,15 +2354,15 @@ async function confirmClearHabitStats() {
                 type="button"
                 class="accent-option"
                 :class="{ active: settingsStore.settings.accentColor === preset.color }"
-                :title="preset.name"
-                :aria-label="preset.name"
+                :title="t(preset.name, preset.enName)"
+                :aria-label="t(preset.name, preset.enName)"
                 @click="selectAccent(preset.color)"
               >
                 <span
                   class="accent-dot"
                   :style="{ background: preset.color }"
                 />
-                <span class="accent-name">{{ preset.name }}</span>
+                <span class="accent-name">{{ t(preset.name, preset.enName) }}</span>
               </button>
             </div>
           </div>
@@ -2172,7 +2373,12 @@ async function confirmClearHabitStats() {
             {{ accentError }}
           </p>
           <p class="settings-hint">
-            主题色立即生效，并随主题设置适配浅色与深色。
+            {{
+              t(
+                '主题色立即生效，并随主题设置适配浅色与深色。',
+                'The accent color applies immediately and adapts to light and dark themes.',
+              )
+            }}
           </p>
         </section>
       </div>

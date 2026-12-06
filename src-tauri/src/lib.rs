@@ -1,5 +1,6 @@
 mod commands;
 mod db;
+mod i18n;
 mod models;
 mod services;
 mod state;
@@ -30,7 +31,10 @@ fn notify_startup_failed(app: &tauri::AppHandle, message: &str) {
     if let Err(err) = app
         .notification()
         .builder()
-        .title("CraftingTable 启动失败")
+        .title(crate::i18n::tr(
+            "CraftingTable 启动失败",
+            "CraftingTable failed to start",
+        ))
         .body(message)
         .show()
     {
@@ -83,6 +87,8 @@ pub fn run() {
                 Ok(conn) => conn,
                 Err(err) => return Err(startup_failed(app.handle(), &err)),
             };
+            // 后端通知与托盘菜单需要跟随界面语言
+            i18n::load(&conn);
 
             let app_state = state::AppState {
                 db: std::sync::Mutex::new(conn),

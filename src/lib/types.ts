@@ -1,6 +1,9 @@
 /// 主题档位：跟随系统 / 浅色 / 深色
 export type Theme = 'system' | 'light' | 'dark'
 
+/// 界面语言：简体中文 / English
+export type Language = 'zh-CN' | 'en-US'
+
 /// 外壳中的四个视图标识
 export type TabKey = 'notes' | 'files' | 'clipboard' | 'actions'
 
@@ -180,6 +183,8 @@ export interface ShareInfo {
 export interface Settings {
   globalShortcut: string
   theme: Theme
+  /// 界面语言
+  language: Language
   /// 主题强调色，格式 #RRGGBB
   accentColor: string
   /// 是否随 Windows 登录自动启动

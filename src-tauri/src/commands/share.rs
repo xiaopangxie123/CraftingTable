@@ -361,8 +361,12 @@ pub async fn start_share(
     if skipped > 0 {
         notify(
             &app,
-            "部分文件未加入分享",
-            &format!("{skipped} 个文件因是文件夹或不存在被跳过。"),
+            &crate::i18n::tr("部分文件未加入分享", "Some files were not shared"),
+            &if crate::i18n::is_english() {
+                format!("{skipped} file(s) were skipped because they are folders or missing.")
+            } else {
+                format!("{skipped} 个文件因是文件夹或不存在被跳过。")
+            },
         );
     }
 

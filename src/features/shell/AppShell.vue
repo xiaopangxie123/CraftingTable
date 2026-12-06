@@ -7,6 +7,7 @@ import {
   pinMainWindow,
   recordHabitEvent,
 } from '../../lib/api'
+import { t } from '../../lib/i18n'
 import type { TabKey } from '../../lib/types'
 import { useNotesStore } from '../../stores/notes'
 import { useSettingsStore } from '../../stores/settings'
@@ -162,8 +163,8 @@ onUnmounted(() => {
         <button
           type="button"
           class="icon-btn"
-          title="设置"
-          aria-label="设置"
+          :title="t('设置', 'Settings')"
+          :aria-label="t('设置', 'Settings')"
           @click="uiStore.toggleSettings()"
         >
           <svg
@@ -190,8 +191,8 @@ onUnmounted(() => {
         <button
           type="button"
           class="icon-btn"
-          title="隐藏窗口"
-          aria-label="隐藏窗口"
+          :title="t('隐藏窗口', 'Hide window')"
+          :aria-label="t('隐藏窗口', 'Hide window')"
           @click="handleHideWindow"
         >
           <svg
@@ -216,7 +217,7 @@ onUnmounted(() => {
 
     <nav
       class="tab-bar"
-      aria-label="视图切换"
+      :aria-label="t('视图切换', 'Switch view')"
     >
       <button
         type="button"
@@ -224,7 +225,7 @@ onUnmounted(() => {
         :class="{ active: uiStore.activeTab === 'notes' }"
         @click="uiStore.setTab('notes')"
       >
-        备忘
+        {{ t('备忘', 'Notes') }}
       </button>
       <button
         type="button"
@@ -232,7 +233,7 @@ onUnmounted(() => {
         :class="{ active: uiStore.activeTab === 'files' }"
         @click="uiStore.setTab('files')"
       >
-        文件
+        {{ t('文件', 'Files') }}
       </button>
       <button
         type="button"
@@ -240,7 +241,7 @@ onUnmounted(() => {
         :class="{ active: uiStore.activeTab === 'clipboard' }"
         @click="uiStore.setTab('clipboard')"
       >
-        剪贴板
+        {{ t('剪贴板', 'Clipboard') }}
       </button>
       <button
         type="button"
@@ -248,7 +249,7 @@ onUnmounted(() => {
         :class="{ active: uiStore.activeTab === 'actions' }"
         @click="uiStore.setTab('actions')"
       >
-        自定义
+        {{ t('自定义', 'Actions') }}
       </button>
     </nav>
 
@@ -261,7 +262,13 @@ onUnmounted(() => {
 
     <footer class="footer-bar">
       <span class="mode-tag">
-        临时 {{ notesStore.temp.length }} · 永久 {{ notesStore.permanent.length }}
+        {{
+          t(
+            '临时 {temp} · 永久 {permanent}',
+            'Temp {temp} · Permanent {permanent}',
+            { temp: notesStore.temp.length, permanent: notesStore.permanent.length },
+          )
+        }}
       </span>
       <button
         v-if="uiStore.activeTab === 'notes'"
@@ -270,15 +277,17 @@ onUnmounted(() => {
         :disabled="notesStore.promotableIds.length === 0"
         :title="
           notesStore.promotableIds.length === 0
-            ? '先选中或勾选一条临时便签'
-            : '写入数据库，成为永久便签'
+            ? t('先选中或勾选一条临时便签', 'Select a temporary note first')
+            : t('写入数据库，成为永久便签', 'Save to the database as a permanent note')
         "
         @click="notesStore.requestPromote()"
       >
         {{
           notesStore.promotableIds.length > 1
-            ? `批量升华 (${notesStore.promotableIds.length})`
-            : '升华'
+            ? t('批量升华 ({count})', 'Promote ({count})', {
+                count: notesStore.promotableIds.length,
+              })
+            : t('升华', 'Promote')
         }}
       </button>
     </footer>

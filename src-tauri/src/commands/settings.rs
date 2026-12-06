@@ -116,6 +116,18 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         }
     };
 
+    let language = match read_value(&conn, "language")? {
+        Some(value) if matches!(value.as_str(), "zh-CN" | "en-US") => value,
+        Some(value) => {
+            log::warn!("设置项 language 的值无效（{value}），使用默认值");
+            defaults.language.clone()
+        }
+        None => {
+            log::warn!("缺少设置项 language，使用默认值");
+            defaults.language.clone()
+        }
+    };
+
     let accent_color = match read_value(&conn, "accent_color")? {
         Some(value) if valid_accent_color(&value) => value,
         Some(value) => {
@@ -222,6 +234,7 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
     Ok(Settings {
         global_shortcut,
         theme,
+        language,
         accent_color,
         auto_start,
         clipboard_limit,
@@ -264,6 +277,11 @@ pub fn save_setting(
         "theme" => {
             if !matches!(value.as_str(), "system" | "light" | "dark") {
                 return Err("主题只能是 system、light 或 dark".to_string());
+            }
+        }
+        "language" => {
+            if !matches!(value.as_str(), "zh-CN" | "en-US") {
+                return Err("语言只能是 zh-CN 或 en-US".to_string());
             }
         }
         "accent_color" => {
@@ -378,6 +396,9 @@ pub fn save_setting(
         }
         ("accent_color", _) => {
             crate::commands::window::set_edge_hint_accent(&app, &value);
+        }
+        ("language", _) => {
+            crate::i18n::set_english(value == "en-US");
         }
         _ => {}
     }

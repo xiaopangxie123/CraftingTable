@@ -152,6 +152,20 @@ fn current_accent_color(app: &AppHandle) -> String {
     .unwrap_or(fallback)
 }
 
+/// 读取当前界面语言，用于让托盘菜单跟随语言设置
+fn current_language(app: &AppHandle) -> String {
+    let state = app.state::<AppState>();
+    let Ok(conn) = state.db.lock() else {
+        return "zh-CN".to_string();
+    };
+    conn.query_row("SELECT value FROM settings WHERE key = 'language'", [], |row| {
+        row.get::<_, String>(0)
+    })
+    .ok()
+    .filter(|value| matches!(value.as_str(), "zh-CN" | "en-US"))
+    .unwrap_or_else(|| "zh-CN".to_string())
+}
+
 /// 读取当前主题设置，用于让托盘菜单跟随应用主题
 fn current_theme(app: &AppHandle) -> String {
     let state = app.state::<AppState>();
@@ -746,12 +760,14 @@ fn show_tray_menu(app: &AppHandle, cursor: PhysicalPosition<f64>) {
         log::warn!("设置托盘菜单位置失败：{err}");
     }
 
-    // 每次显示前同步主题色与主题
+    // 每次显示前同步主题色、主题与语言
     let accent = current_accent_color(app);
     let theme = current_theme(app);
+    let language = current_language(app);
     let script = format!(
         "document.documentElement.style.setProperty('--menu-accent', '{accent}');\
-         document.documentElement.dataset.theme = '{theme}';"
+         document.documentElement.dataset.theme = '{theme}';\
+         if (window.applyLanguage) window.applyLanguage('{language}');"
     );
     if let Err(err) = menu.eval(&script) {
         log::warn!("更新托盘菜单样式失败：{err}");
@@ -1140,8 +1156,11 @@ pub fn register_shortcut_from_settings(app: &AppHandle) {
         log::warn!("全局快捷键注册失败：{err}");
         notify(
             app,
-            "快捷键注册失败",
-            "全局快捷键可能被其他程序占用，请在设置中更换快捷键。",
+            &crate::i18n::tr("快捷键注册失败", "Shortcut registration failed"),
+            &crate::i18n::tr(
+                "全局快捷键可能被其他程序占用，请在设置中更换快捷键。",
+                "The global shortcut may be used by another app. Please choose another one in Settings.",
+            ),
         );
     } else {
         log::info!("全局快捷键已注册：{registered}");
@@ -1190,8 +1209,12 @@ pub fn update_shortcut(
     if let Some(name) = macro_shortcut_conflict(&state, &new_shortcut) {
         notify(
             &app,
-            "快捷键冲突",
-            &format!("该快捷键已被宏「{name}」使用，请更换组合。"),
+            &crate::i18n::tr("快捷键冲突", "Shortcut conflict"),
+            &if crate::i18n::is_english() {
+                format!("This shortcut is already used by macro \"{name}\". Choose another combination.")
+            } else {
+                format!("该快捷键已被宏「{name}」使用，请更换组合。")
+            },
         );
         return Err(format!("该快捷键与宏「{name}」冲突"));
     }
@@ -1232,8 +1255,11 @@ pub fn update_shortcut(
         crate::commands::macros::register_enabled_macros(&app);
         notify(
             &app,
-            "快捷键被占用",
-            "已保留原快捷键，请在设置中更换其他组合。",
+            &crate::i18n::tr("快捷键被占用", "Shortcut in use"),
+            &crate::i18n::tr(
+                "已保留原快捷键，请在设置中更换其他组合。",
+                "The previous shortcut was kept. Please choose another combination in Settings.",
+            ),
         );
         log::warn!("更新快捷键失败：{err}");
         return Err(format!("新快捷键注册失败：{err}"));

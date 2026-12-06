@@ -138,8 +138,15 @@ fn notify_import_failed(app: &AppHandle, failures: usize) {
     if let Err(err) = app
         .notification()
         .builder()
-        .title("文件导入未完全成功")
-        .body(format!("有 {failures} 项导入失败，详情见日志。"))
+        .title(crate::i18n::tr(
+            "文件导入未完全成功",
+            "Some files could not be imported",
+        ))
+        .body(if crate::i18n::is_english() {
+            format!("{failures} item(s) failed to import. See logs for details.")
+        } else {
+            format!("有 {failures} 项导入失败，详情见日志。")
+        })
         .show()
     {
         log::warn!("发送导入失败通知失败：{err}");
@@ -153,10 +160,15 @@ fn notify_limit_reached(app: &AppHandle, skipped: usize) {
     if let Err(err) = app
         .notification()
         .builder()
-        .title("单次导入超过上限")
-        .body(format!(
-            "一次最多导入 {MAX_FILES} 个文件，已跳过 {skipped} 个。"
+        .title(crate::i18n::tr(
+            "单次导入超过上限",
+            "Import limit reached",
         ))
+        .body(if crate::i18n::is_english() {
+            format!("At most {MAX_FILES} files can be imported at once; {skipped} skipped.")
+        } else {
+            format!("一次最多导入 {MAX_FILES} 个文件，已跳过 {skipped} 个。")
+        })
         .show()
     {
         log::warn!("发送单次导入上限通知失败：{err}");

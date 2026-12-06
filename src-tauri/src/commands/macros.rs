@@ -286,11 +286,18 @@ pub fn register_enabled_macros(app: &AppHandle) {
                 log::warn!("宏「{}」快捷键注册失败：{err}", entry.name);
                 notify(
                     app,
-                    "宏快捷键注册失败",
-                    &format!(
-                        "宏「{}」的快捷键 {} 可能被占用。",
-                        entry.name, entry.shortcut
-                    ),
+                    &crate::i18n::tr("宏快捷键注册失败", "Macro shortcut registration failed"),
+                    &if crate::i18n::is_english() {
+                        format!(
+                            "The shortcut {} for macro \"{}\" may be in use.",
+                            entry.shortcut, entry.name
+                        )
+                    } else {
+                        format!(
+                            "宏「{}」的快捷键 {} 可能被占用。",
+                            entry.name, entry.shortcut
+                        )
+                    },
                 );
             }
         }
@@ -478,7 +485,11 @@ fn run_macro_by_id(app: &AppHandle, id: i64) -> Result<(), String> {
         if let Err(err) = execute_action(app, action) {
             let message = format!("第 {} 个动作失败：{err}", index + 1);
             log::error!("宏「{}」执行失败：{message}", entry.name);
-            notify(app, "宏执行失败", &format!("{}：{message}", entry.name));
+            notify(
+                app,
+                &crate::i18n::tr("宏执行失败", "Macro failed"),
+                &format!("{}: {message}", entry.name),
+            );
             return Err(message);
         }
     }
