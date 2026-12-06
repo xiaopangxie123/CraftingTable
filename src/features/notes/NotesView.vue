@@ -251,11 +251,27 @@ async function flushSave() {
   }
 }
 
+/// 与 Rust derive_title 保持一致，用于判断当前标题是否被手动固定
+function deriveTitle(content: string): string {
+  const line = content
+    .split(/\r?\n/)
+    .map((value) => value.trimStart())
+    .find((value) => value.trim().length > 0)
+    ?.trim()
+  if (!line) {
+    return '未命名便签'
+  }
+  return Array.from(line).slice(0, 40).join('')
+}
+
 function loadEditor(note: Note | TempNote, noteKind: NoteKind) {
   selectedId.value = note.id
   kind.value = noteKind
   title.value = note.title
-  titleEdited.value = false
+  // 非空且与内容首行不一致时，说明是用户固定过的标题，重新选中后仍需保留
+  titleEdited.value =
+    note.title.trim().length > 0 &&
+    note.title !== deriveTitle(note.content)
   content.value = note.content
   category.value = note.category ?? ''
   mode.value = 'edit'
@@ -334,7 +350,8 @@ function onInput(event: Event) {
 }
 
 function onTitleInput() {
-  titleEdited.value = true
+  // 清空标题时回到自动推导模式，后续正文修改仍会更新标题
+  titleEdited.value = title.value.trim().length > 0
   titleVersion += 1
   scheduleSave()
 }
