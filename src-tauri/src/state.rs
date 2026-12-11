@@ -44,6 +44,10 @@ pub struct FileRecord {
     pub stored_path: String,
     pub size: i64,
     pub is_dir: bool,
+    /// 文件夹内部的文件数量（递归）；普通文件为 0
+    pub child_count: i64,
+    /// 索引时记录的源文件修改时间（Unix 毫秒）；0 表示尚未记录
+    pub source_mtime: i64,
     pub created_at: i64,
 }
 

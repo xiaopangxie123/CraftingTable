@@ -182,6 +182,8 @@ pub fn run() {
             commands::files::undo_last,
             commands::files::prepare_cut,
             commands::files::finish_cut,
+            commands::files::prepare_drag_path,
+            commands::files::check_file_sources,
             commands::files::get_drag_icon,
             commands::notes::list_notes,
             commands::notes::create_note,

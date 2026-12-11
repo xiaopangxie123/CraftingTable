@@ -38,6 +38,10 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": [
+      "resources/7z.dll",
+      "resources/7-Zip-License.txt"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

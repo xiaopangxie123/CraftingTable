@@ -252,6 +252,18 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         }
     };
 
+    let folder_drag_mode = match read_value(&conn, "folder_drag_mode")? {
+        Some(value) if matches!(value.as_str(), "zip" | "structure") => value,
+        Some(value) => {
+            log::warn!("设置项 folder_drag_mode 的值无效（{value}），使用默认值");
+            defaults.folder_drag_mode.clone()
+        }
+        None => {
+            log::warn!("缺少设置项 folder_drag_mode，使用默认值");
+            defaults.folder_drag_mode.clone()
+        }
+    };
+
     Ok(Settings {
         global_shortcut,
         theme,
@@ -283,6 +295,7 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         habit_hint_enabled,
         update_check_enabled,
         actions_view_mode,
+        folder_drag_mode,
     })
 }
 
@@ -393,6 +406,11 @@ pub fn save_setting(
         "actions_view_mode" => {
             if !matches!(value.as_str(), "list" | "grid") {
                 return Err("自定义功能视图只能是 list 或 grid".to_string());
+            }
+        }
+        "folder_drag_mode" => {
+            if !matches!(value.as_str(), "zip" | "structure") {
+                return Err("文件夹拖出方式只能是 zip 或 structure".to_string());
             }
         }
         _ => return Err(format!("不支持的设置项：{key}")),

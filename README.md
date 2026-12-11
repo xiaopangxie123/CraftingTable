@@ -105,7 +105,7 @@ CraftingTable 的定位是：**防打断、免复制、无缝衔接跨软件操�
 
 - [架构概览](https://github.com/xiaopangxie123/CraftingTable/wiki/Dev-Architecture)
 - [数据存储与迁移](https://github.com/xiaopangxie123/CraftingTable/wiki/Dev-Data-Storage)
-- [参与贡献](https://github.com/xiaopangxie123/CraftingTable/wiki/Contributing)：技术栈、目录结构、开发命令、命令清单、验收清单
+- [参与贡献](https://github.com/xiaopangxie123/CraftingTable/wiki/Contributing)：技术栈、目录结构、开发命令、命令清单
 
 ## 数据与隐私
 
@@ -116,6 +116,12 @@ CraftingTable 的定位是：**防打断、免复制、无缝衔接跨软件操�
 - **临时便签重启后不见了？** 这是预期设计。确需保留时使用「升华」或「另存为」。
 - **`npm run tauri dev` 报 `cargo metadata ... program not found`？** Rust 未加入 `PATH`，见 [参与贡献](https://github.com/xiaopangxie123/CraftingTable/wiki/Contributing)。
 - **窗口没有圆角 / 快捷键无效 / 分享链接打不开？** 见 [使用文档（Wiki）](https://github.com/xiaopangxie123/CraftingTable/wiki)。
+
+## 第三方组件
+
+- **[7-Zip](https://www.7-zip.org/)**（`src-tauri/resources/7z.dll`）：把文件夹拖出到资源管理器时用于现场打包 zip。运行时通过 `CreateObject` 动态加载原版 DLL，不修改其代码，用户可自行替换。
+
+  许可证义务：7-Zip 的二进制再分发要求随附许可证信息，因此完整许可证（含 LGPL 主体、7z.dll 中部分代码的 LGPL + unRAR 限制、BSD 3-clause 与 BSD 2-clause 条款）随安装包分发在 `resources/7-Zip-License.txt`；unRAR 代码仅用于解压，不得用于开发 RAR/WinRAR 兼容压缩器。源码见 [7-Zip Source Code](https://www.7-zip.org/sdk.html)。感谢 Igor Pavlov 与 7-Zip 贡献者。
 
 ## 许可证
 

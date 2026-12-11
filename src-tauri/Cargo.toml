@@ -30,6 +30,7 @@ base64 = "0.22"
 sha2 = "0.10"
 rusqlite = { version = "0.32", features = ["bundled"] }
 window-vibrancy = "0.8"
+libloading = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"

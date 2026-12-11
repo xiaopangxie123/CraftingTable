@@ -787,6 +787,35 @@ async function onAiTtlChange(event: Event) {
   }
 }
 
+/* ---------- 文件夹拖出 ---------- */
+
+const savingFolderDrag = ref(false)
+const folderDragError = ref('')
+
+/// 勾选时文件夹拖出打包为 zip，取消时按原目录结构拖出
+async function onFolderDragZipChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked ? 'zip' : 'structure'
+  if (next === settingsStore.settings.folderDragMode) {
+    return
+  }
+
+  savingFolderDrag.value = true
+  try {
+    await saveSetting('folder_drag_mode', next)
+    settingsStore.updateLocal({ folderDragMode: next })
+    folderDragError.value = ''
+  } catch (error) {
+    input.checked = settingsStore.settings.folderDragMode === 'zip'
+    folderDragError.value = errorText(
+      error,
+      t('保存文件夹拖出方式失败', 'Failed to save folder drag mode'),
+    )
+  } finally {
+    savingFolderDrag.value = false
+  }
+}
+
 /// 先落盘当前输入，再用最新配置测试连接
 async function testAiConnection() {
   if (testingAi.value) {
@@ -2041,6 +2070,45 @@ async function confirmClearHabitStats() {
             class="settings-error"
           >
             {{ clipboardError }}
+          </p>
+        </section>
+
+        <section
+          v-if="settingsCategory === 'features'"
+          class="settings-section"
+        >
+          <h3 class="settings-section-title">
+            {{ t('文件', 'Files') }}
+          </h3>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="folder-drag-zip"
+            >
+              {{ t('文件夹拖出打包为 zip', 'Pack folders as zip when dragged out') }}
+            </label>
+            <input
+              id="folder-drag-zip"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.folderDragMode === 'zip'"
+              :disabled="savingFolderDrag"
+              @change="onFolderDragZipChange"
+            >
+          </div>
+          <p class="settings-hint">
+            {{
+              t(
+                '拖出文件夹时用 7-Zip 组件打包成 zip；关闭后按原目录结构直接拖出（由资源管理器复制）。',
+                'Folders are packed into a zip with the 7-Zip library. Turn this off to drag out the original folder structure instead.',
+              )
+            }}
+          </p>
+          <p
+            v-if="folderDragError"
+            class="settings-error"
+          >
+            {{ folderDragError }}
           </p>
         </section>
 

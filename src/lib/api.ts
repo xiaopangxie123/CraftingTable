@@ -5,6 +5,7 @@ import type {
   AiNoteSuggestion,
   AiTagApplyItem,
   ClipItem,
+  FileSourceState,
   HabitSummary,
   Macro,
   MacroAction,
@@ -137,6 +138,11 @@ export function listFiles(): Promise<TempFile[]> {
   return invokeCommand<TempFile[]>('list_files')
 }
 
+/// 轮询源文件状态：普通文件是否被外部修改 / 丢失，文件夹内部文件数量
+export function checkFileSources(): Promise<FileSourceState[]> {
+  return invokeCommand<FileSourceState[]>('check_file_sources')
+}
+
 export function openFile(id: number): Promise<void> {
   return invokeCommand<void>('open_file', { id })
 }
@@ -173,6 +179,11 @@ export function prepareCut(id: number): Promise<void> {
 
 export function finishCut(id: number, dropped: boolean): Promise<void> {
   return invokeCommand<void>('finish_cut', { id, dropped })
+}
+
+/// 准备拖出的实际路径：文件夹按设置打包成 zip 时返回压缩包路径
+export function prepareDragPath(id: number): Promise<string> {
+  return invokeCommand<string>('prepare_drag_path', { id })
 }
 
 export function getDragIcon(): Promise<string> {

@@ -35,6 +35,7 @@ const DEFAULT_SETTINGS: Settings = {
   habitHintEnabled: true,
   updateCheckEnabled: true,
   actionsViewMode: 'list',
+  folderDragMode: 'zip',
 }
 
 const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)')

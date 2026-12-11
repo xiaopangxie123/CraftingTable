@@ -40,6 +40,8 @@ pub struct TempFile {
     pub stored_path: String,
     pub size: i64,
     pub is_dir: bool,
+    /// 文件夹内部的文件数量（递归）；普通文件为 0
+    pub child_count: i64,
     pub created_at: i64,
 }
 
@@ -102,6 +104,8 @@ pub struct Settings {
     pub update_check_enabled: bool,
     /// 自定义功能视图：list（列表）/ grid（大图标）
     pub actions_view_mode: String,
+    /// 文件夹拖出方式：zip（打包压缩包）/ structure（按原结构拖出）
+    pub folder_drag_mode: String,
 }
 
 /// 本地习惯摘要，统计近 30 天的功能、时段与导出目录偏好
@@ -147,6 +151,7 @@ impl Default for Settings {
             habit_hint_enabled: true,
             update_check_enabled: true,
             actions_view_mode: "list".to_string(),
+            folder_drag_mode: "zip".to_string(),
         }
     }
 }

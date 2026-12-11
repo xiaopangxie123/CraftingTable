@@ -59,7 +59,22 @@ export interface TempFile {
   storedPath: string
   size: number
   isDir: boolean
+  /// 文件夹内部的文件数量（递归）；普通文件为 0
+  childCount: number
   createdAt: number
+  /// 源文件状态，由 3 秒轮询写入；仅前端使用
+  sourceStatus?: FileSourceStatus
+}
+
+/// 源文件状态：ok 正常 / updated 已被外部修改 / missing 已丢失
+export type FileSourceStatus = 'ok' | 'updated' | 'missing'
+
+/// 与后端 FileSourceState 结构一致
+export interface FileSourceState {
+  id: number
+  status: FileSourceStatus
+  /// 文件夹最新的内部文件数量；普通文件为 0
+  childCount: number
 }
 
 /// 与后端 ClipItem 结构一致（Rust 侧 serde camelCase）
@@ -229,6 +244,8 @@ export interface Settings {
   updateCheckEnabled: boolean
   /// 自定义功能视图：列表 / 大图标
   actionsViewMode: 'list' | 'grid'
+  /// 文件夹拖出方式：zip（打包成压缩包）/ structure（按原结构拖出）
+  folderDragMode: 'zip' | 'structure'
 }
 
 /// 发现的新版本信息

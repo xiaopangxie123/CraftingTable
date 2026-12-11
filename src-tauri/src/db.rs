@@ -130,6 +130,15 @@ const MIGRATIONS: &[&str] = &[
     r#"
     INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_ttl_enabled', 'false');
     "#,
+    // v14：文件夹条目记录内部文件数量；文件夹拖出方式默认打包 zip
+    r#"
+    ALTER TABLE files ADD COLUMN child_count INTEGER NOT NULL DEFAULT 0;
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('folder_drag_mode', 'zip');
+    "#,
+    // v15：记录源文件修改时间，用于检测外部修改 / 丢失
+    r#"
+    ALTER TABLE files ADD COLUMN source_mtime INTEGER NOT NULL DEFAULT 0;
+    "#,
 ];
 
 /// 打开（或创建）数据库并执行迁移
@@ -180,7 +189,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, MIGRATIONS.len() as i64);
         let tags_column: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('notes') WHERE name = 'tags'",
@@ -212,7 +221,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, MIGRATIONS.len() as i64);
         let quick_actions_table: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'quick_actions'",
