@@ -1,7 +1,7 @@
 //! AI 自动归类：仅在用户显式触发时访问 OpenAI 兼容端点。
 //! AI 默认关闭，关闭或未配置时不创建 HTTP 客户端，也不发起任何请求。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -620,6 +620,44 @@ pub async fn ai_test_connection(state: State<'_, AppState>) -> Result<String, St
     })
 }
 
+/// 收集现有分类与标签，按出现次数降序，供 AI 优先复用
+fn existing_taxonomy(temps: &[TempNote], permanents: &[Note]) -> (Vec<String>, Vec<String>) {
+    fn top(values: HashMap<String, usize>, limit: usize) -> Vec<String> {
+        let mut items: Vec<(String, usize)> = values.into_iter().collect();
+        items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        items
+            .into_iter()
+            .take(limit)
+            .map(|(value, _)| value)
+            .collect()
+    }
+
+    let mut categories: HashMap<String, usize> = HashMap::new();
+    let mut tags: HashMap<String, usize> = HashMap::new();
+    let entries = temps
+        .iter()
+        .map(|note| (note.category.as_str(), note.tags.as_slice()))
+        .chain(
+            permanents
+                .iter()
+                .map(|note| (note.category.as_str(), note.tags.as_slice())),
+        );
+    for (category, note_tags) in entries {
+        let category = category.trim();
+        if !category.is_empty() {
+            *categories.entry(category.to_string()).or_insert(0) += 1;
+        }
+        for tag in note_tags {
+            let tag = tag.trim();
+            if !tag.is_empty() {
+                *tags.entry(tag.to_string()).or_insert(0) += 1;
+            }
+        }
+    }
+
+    (top(categories, 30), top(tags, 60))
+}
+
 #[tauri::command]
 pub async fn ai_suggest_notes(state: State<'_, AppState>) -> Result<NoteSuggestion, String> {
     let config = load_ai_config(&state, true)?;
@@ -633,16 +671,31 @@ pub async fn ai_suggest_notes(state: State<'_, AppState>) -> Result<NoteSuggesti
         });
     }
 
+    let (existing_categories, existing_tags) = existing_taxonomy(&temps, &permanents);
+    let category_hint = if existing_categories.is_empty() {
+        "暂无".to_string()
+    } else {
+        serde_json::to_string(&existing_categories).unwrap_or_default()
+    };
+    let tag_hint = if existing_tags.is_empty() {
+        "暂无".to_string()
+    } else {
+        serde_json::to_string(&existing_tags).unwrap_or_default()
+    };
+
     let payload = notes_payload(&temps, &permanents);
     let prompt = format!(
         "请分析下列便签并返回 JSON：\n{payload}\n\n\
+         现有分类（按用户使用频率排序，必须优先复用）：{category_hint}\n\
+         现有标签（按用户使用频率排序，必须优先复用）：{tag_hint}\n\
          输出格式：\n\
          {{\"tags\":[{{\"kind\":\"temp\",\"id\":-1,\"tags\":[\"标签\"]}}],\
          \"categories\":[{{\"kind\":\"temp\",\"id\":-1,\"category\":\"工作\"}}],\
          \"merges\":[{{\"kind\":\"temp\",\"ids\":[-1,-2],\"reason\":\"原因\",\"mergedContent\":\"合并后的完整内容\"}}],\
          \"promote\":[{{\"id\":-1,\"reason\":\"原因\"}}]}}\n\
-         要求：tags 为每条便签给出 1-3 个简短中文标签，已有标签可保留并补充，不要重复；\
-         categories 为每条便签给出 1 个简短分类（2-6 个汉字，如 工作/学习/生活/灵感/待办），尽量复用已有分类，不要留空；\
+         要求：tags 为每条便签给出 1-3 个简短中文标签；必须优先复用「现有标签」中语义一致的项，只有确实没有合适标签时才创建新标签，不要重复；\
+         categories 为每条便签给出 1 个简短分类（2-6 个汉字）；必须优先从「现有分类」中选择最贴合的一项，只有确实没有合适分类时才创建新分类，不要留空；\
+         分类与标签都要贴合用户既有使用习惯，避免产生同义或碎片化的新分类、新标签；\
          merges 仅在同类型且内容高度相似时给出，每条至少 2 条，mergedContent 保留全部关键信息；\
          promote 只针对临时便签，最多 5 条；除确实无法判断外不要返回空数组。"
     );
