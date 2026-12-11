@@ -89,6 +89,19 @@ export function deleteNotes(ids: number[]): Promise<number> {
   return invokeCommand<number>('delete_notes', { ids })
 }
 
+/// 设置永久便签置顶状态
+export function setNotePinned(id: number, pinned: boolean): Promise<Note> {
+  return invokeCommand<Note>('set_note_pinned', { id, pinned })
+}
+
+/// 设置临时便签置顶状态
+export function setTempNotePinned(
+  id: number,
+  pinned: boolean,
+): Promise<TempNote> {
+  return invokeCommand<TempNote>('set_temp_note_pinned', { id, pinned })
+}
+
 export function listTempNotes(): Promise<TempNote[]> {
   return invokeCommand<TempNote[]>('list_temp_notes')
 }

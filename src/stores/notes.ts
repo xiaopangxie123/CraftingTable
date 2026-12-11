@@ -9,17 +9,29 @@ import {
   listTempNotes,
   promoteTempNotes,
   saveNote,
+  setNotePinned,
+  setTempNotePinned,
   setTempNoteTtl,
   updateTempNote,
 } from '../lib/api'
 import type { Note, TempNote } from '../lib/types'
 
 function sortPermanent(notes: Note[]): Note[] {
-  return [...notes].sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
+  return [...notes].sort(
+    (a, b) =>
+      Number(b.pinned) - Number(a.pinned) ||
+      b.updatedAt - a.updatedAt ||
+      b.id - a.id,
+  )
 }
 
 function sortTemp(notes: TempNote[]): TempNote[] {
-  return [...notes].sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
+  return [...notes].sort(
+    (a, b) =>
+      Number(b.pinned) - Number(a.pinned) ||
+      b.updatedAt - a.updatedAt ||
+      b.id - a.id,
+  )
 }
 
 export const useNotesStore = defineStore('notes', {
@@ -71,6 +83,24 @@ export const useNotesStore = defineStore('notes', {
       const note = await setTempNoteTtl(id, hours)
       this.temp = sortTemp(
         this.temp.map((item) => (item.id === id ? note : item)),
+      )
+      return note
+    },
+
+    /// 切换临时便签置顶状态
+    async toggleTempPin(id: number, pinned: boolean): Promise<TempNote> {
+      const note = await setTempNotePinned(id, pinned)
+      this.temp = sortTemp(
+        this.temp.map((item) => (item.id === id ? note : item)),
+      )
+      return note
+    },
+
+    /// 切换永久便签置顶状态
+    async togglePermanentPin(id: number, pinned: boolean): Promise<Note> {
+      const note = await setNotePinned(id, pinned)
+      this.permanent = sortPermanent(
+        this.permanent.map((item) => (item.id === id ? note : item)),
       )
       return note
     },

@@ -9,6 +9,8 @@ pub struct Note {
     pub content: String,
     pub tags: Vec<String>,
     pub category: String,
+    /// 是否置顶；置顶便签排在列表最前
+    pub pinned: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -26,6 +28,8 @@ pub struct TempNote {
     pub ttl_hours: Option<i64>,
     /// 到期时间（Unix 毫秒）；None 表示不限
     pub expires_at: Option<i64>,
+    /// 是否置顶；置顶便签排在列表最前
+    pub pinned: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }

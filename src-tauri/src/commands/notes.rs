@@ -10,7 +10,8 @@ use crate::commands::habit::record_habit_event;
 use crate::models::{Note, TempNote};
 use crate::state::AppState;
 
-pub(crate) const NOTE_COLUMNS: &str = "id, title, content, tags, category, created_at, updated_at";
+pub(crate) const NOTE_COLUMNS: &str =
+    "id, title, content, tags, category, created_at, updated_at, pinned";
 
 /// 当前 Unix 毫秒时间戳；系统时钟异常时退回 0
 fn now_millis() -> i64 {
@@ -96,6 +97,7 @@ pub(crate) fn row_to_note(row: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
         category: row.get(4)?,
         created_at: row.get(5)?,
         updated_at: row.get(6)?,
+        pinned: row.get(7)?,
     })
 }
 
@@ -124,7 +126,7 @@ fn emit_temp_notes_updated(app: &AppHandle) {
     }
 }
 
-/// 按更新时间倒序列出全部永久便签
+/// 按置顶优先、更新时间倒序列出全部永久便签
 #[tauri::command]
 pub fn list_notes(state: tauri::State<AppState>) -> Result<Vec<Note>, String> {
     let conn = state
@@ -134,7 +136,7 @@ pub fn list_notes(state: tauri::State<AppState>) -> Result<Vec<Note>, String> {
 
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT {NOTE_COLUMNS} FROM notes ORDER BY updated_at DESC, id DESC"
+            "SELECT {NOTE_COLUMNS} FROM notes ORDER BY pinned DESC, updated_at DESC, id DESC"
         ))
         .map_err(|err| {
             log::error!("准备便签列表查询失败：{err}");
@@ -301,7 +303,12 @@ pub fn list_temp_notes(state: tauri::State<AppState>) -> Result<Vec<TempNote>, S
         .lock()
         .map_err(|_| "临时便签锁不可用".to_string())?;
     let mut notes = notes.clone();
-    notes.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.id.cmp(&a.id)));
+    notes.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| b.id.cmp(&a.id))
+    });
     Ok(notes)
 }
 
@@ -318,6 +325,7 @@ pub fn create_temp_note(state: tauri::State<AppState>) -> Result<TempNote, Strin
         category: String::new(),
         ttl_hours: None,
         expires_at: None,
+        pinned: false,
         created_at: now,
         updated_at: now,
     };
@@ -388,6 +396,55 @@ pub fn set_temp_note_ttl(
     Ok(note.clone())
 }
 
+/// 设置临时便签置顶状态；只改内存
+#[tauri::command]
+pub fn set_temp_note_pinned(
+    id: i64,
+    pinned: bool,
+    state: tauri::State<AppState>,
+) -> Result<TempNote, String> {
+    let mut notes = state
+        .temp_notes
+        .lock()
+        .map_err(|_| "临时便签锁不可用".to_string())?;
+    let note = notes
+        .iter_mut()
+        .find(|note| note.id == id)
+        .ok_or_else(|| format!("临时便签不存在（id: {id}）"))?;
+
+    note.pinned = pinned;
+    Ok(note.clone())
+}
+
+/// 设置永久便签置顶状态；不改变更新时间，避免置顶时打乱组内顺序
+#[tauri::command]
+pub fn set_note_pinned(
+    id: i64,
+    pinned: bool,
+    state: tauri::State<AppState>,
+) -> Result<Note, String> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| "数据库连接锁不可用".to_string())?;
+
+    let affected = conn
+        .execute(
+            "UPDATE notes SET pinned = ?1 WHERE id = ?2",
+            params![pinned, id],
+        )
+        .map_err(|err| {
+            log::error!("设置便签 {id} 置顶失败：{err}");
+            format!("设置置顶失败：{err}")
+        })?;
+
+    if affected == 0 {
+        return Err(format!("便签不存在（id: {id}）"));
+    }
+
+    fetch_note(&conn, id)?.ok_or_else(|| format!("便签不存在（id: {id}）"))
+}
+
 /// 删除临时便签；只改内存
 #[tauri::command]
 pub fn delete_temp_note(id: i64, state: tauri::State<AppState>) -> Result<(), String> {
@@ -445,15 +502,16 @@ pub fn promote_temp_note_ids(app: &AppHandle, ids: &[i64]) -> Result<Vec<i64>, S
     let mut new_ids = Vec::with_capacity(selected.len());
     for note in &selected {
         tx.execute(
-            "INSERT INTO notes (title, content, tags, category, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO notes (title, content, tags, category, created_at, updated_at, pinned) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 &note.title,
                 &note.content,
                 tags_json(&note.tags),
                 &note.category,
                 note.created_at,
-                note.updated_at
+                note.updated_at,
+                note.pinned
             ],
         )
         .map_err(|err| {

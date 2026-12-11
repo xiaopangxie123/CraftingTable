@@ -32,6 +32,8 @@ export interface Note {
   content: string
   tags: string[]
   category: string
+  /// 是否置顶；置顶便签排在列表最前
+  pinned: boolean
   createdAt: number
   updatedAt: number
 }
@@ -47,6 +49,8 @@ export interface TempNote {
   ttlHours: number | null
   /// 到期时间（毫秒时间戳）；null 表示不限
   expiresAt: number | null
+  /// 是否置顶；置顶便签排在列表最前
+  pinned: boolean
   createdAt: number
   updatedAt: number
 }

@@ -1004,6 +1004,7 @@ pub fn ai_apply_merge(
                 category,
                 ttl_hours: None,
                 expires_at: None,
+                pinned: false,
                 created_at: now,
                 updated_at: now,
             });

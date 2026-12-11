@@ -139,6 +139,10 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE files ADD COLUMN source_mtime INTEGER NOT NULL DEFAULT 0;
     "#,
+    // v16：便签置顶标记
+    r#"
+    ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+    "#,
 ];
 
 /// 打开（或创建）数据库并执行迁移

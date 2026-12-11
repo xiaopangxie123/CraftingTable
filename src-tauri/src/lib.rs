@@ -191,6 +191,8 @@ pub fn run() {
             commands::notes::delete_note,
             commands::notes::delete_notes,
             commands::notes::list_temp_notes,
+            commands::notes::set_temp_note_pinned,
+            commands::notes::set_note_pinned,
             commands::notes::create_temp_note,
             commands::notes::update_temp_note,
             commands::notes::delete_temp_note,

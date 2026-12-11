@@ -191,12 +191,17 @@ interface NoteGroup<T> {
   notes: T[]
 }
 
-/// 按分类分组，保持原有排序；未分类固定放在最后
-function groupByCategory<T extends { category: string }>(
+/// 按分类分组，保持原有排序；置顶便签单独成组放在最前，未分类固定放在最后
+function groupByCategory<T extends { category: string; pinned: boolean }>(
   notes: T[],
 ): NoteGroup<T>[] {
   const groups = new Map<string, NoteGroup<T>>()
+  const pinned: T[] = []
   for (const note of notes) {
+    if (note.pinned) {
+      pinned.push(note)
+      continue
+    }
     const category = note.category.trim()
     const key = category || '__none__'
     let group = groups.get(key)
@@ -211,6 +216,9 @@ function groupByCategory<T extends { category: string }>(
   if (emptyIndex >= 0) {
     const [empty] = result.splice(emptyIndex, 1)
     result.push(empty)
+  }
+  if (pinned.length > 0) {
+    result.unshift({ key: '__pinned__', label: t('置顶', 'Pinned'), notes: pinned })
   }
   return result
 }
@@ -251,6 +259,24 @@ function showError(action: string, error: unknown) {
     detail,
   })
   console.warn(`[notes] ${action}`, error)
+}
+
+/// 切换临时便签置顶
+async function toggleTempPin(note: TempNote) {
+  try {
+    await store.toggleTempPin(note.id, !note.pinned)
+  } catch (error) {
+    showError(t('置顶临时便签失败', 'Failed to pin temporary note'), error)
+  }
+}
+
+/// 切换永久便签置顶
+async function togglePermanentPin(note: Note) {
+  try {
+    await store.togglePermanentPin(note.id, !note.pinned)
+  } catch (error) {
+    showError(t('置顶便签失败', 'Failed to pin note'), error)
+  }
 }
 
 function formatUpdatedAt(timestamp: number): string {
@@ -1474,6 +1500,31 @@ onUnmounted(() => {
               </button>
               <button
                 type="button"
+                class="pin-btn"
+                :class="{ active: note.pinned }"
+                :title="note.pinned
+                  ? t('取消置顶', 'Unpin')
+                  : t('置顶这条临时便签', 'Pin this temporary note')"
+                :aria-label="note.pinned ? t('取消置顶', 'Unpin') : t('置顶', 'Pin')"
+                @click.stop="toggleTempPin(note)"
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  :fill="note.pinned ? 'currentColor' : 'none'"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M9 4h6l-1 6 4 4H6l4-4-1-6z" />
+                  <path d="M12 14v6" />
+                </svg>
+              </button>
+              <button
+                type="button"
                 class="promote-btn"
                 :title="t('升华这条临时便签', 'Promote this temporary note')"
                 :disabled="promoting"
@@ -1577,6 +1628,31 @@ onUnmounted(() => {
                   >#{{ tag }}</span>
                 </span>
                 <span class="note-item-time">{{ formatUpdatedAt(note.updatedAt) }}</span>
+              </button>
+              <button
+                type="button"
+                class="pin-btn"
+                :class="{ active: note.pinned }"
+                :title="note.pinned
+                  ? t('取消置顶', 'Unpin')
+                  : t('置顶这条便签', 'Pin this note')"
+                :aria-label="note.pinned ? t('取消置顶', 'Unpin') : t('置顶', 'Pin')"
+                @click.stop="togglePermanentPin(note)"
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  :fill="note.pinned ? 'currentColor' : 'none'"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M9 4h6l-1 6 4 4H6l4-4-1-6z" />
+                  <path d="M12 14v6" />
+                </svg>
               </button>
             </div>
           </div>
@@ -2396,6 +2472,42 @@ onUnmounted(() => {
 .promote-btn:hover {
   border-color: transparent;
   background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* 置顶按钮：置顶时常亮，未置顶时悬停/选中显示 */
+.pin-btn {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 0.15s ease,
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.note-row:hover .pin-btn,
+.note-row.active .pin-btn,
+.pin-btn.active {
+  opacity: 1;
+}
+
+.pin-btn:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.pin-btn.active {
   color: var(--accent);
 }
 
