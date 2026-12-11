@@ -222,6 +222,16 @@ export function ocrImage(path: string): Promise<string> {
   return invokeCommand<string>('ocr_image', { path })
 }
 
+/// 一键续写：基于现有正文补充描述，返回需要追加的新内容
+export function aiContinueNote(content: string): Promise<string> {
+  return invokeCommand<string>('ai_continue_note', { content })
+}
+
+/// AI 优化描述：润色现有正文，返回完整的新正文
+export function aiPolishNote(content: string): Promise<string> {
+  return invokeCommand<string>('ai_polish_note', { content })
+}
+
 /// 启动局域网分享；仅支持文件，文件夹会被跳过
 export function startShare(fileIds: number[], ttlMinutes?: number): Promise<ShareInfo> {
   return invokeCommand<ShareInfo>('start_share', {

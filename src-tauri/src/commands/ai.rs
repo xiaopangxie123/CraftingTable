@@ -24,6 +24,12 @@ const MAX_NOTES_PER_KIND: usize = 50;
 const MAX_CONTENT_CHARS: usize = 600;
 const NOTE_SYSTEM_PROMPT: &str = "你是便签整理助手，只输出 JSON，不要输出解释或 Markdown 代码块。";
 const FILE_SYSTEM_PROMPT: &str = "你是文件整理助手，只输出 JSON，不要输出解释或 Markdown 代码块。";
+const CONTINUE_SYSTEM_PROMPT: &str =
+    "你是中文写作助手，只输出需要追加的新内容，不要解释、不要重复原文、不要使用 Markdown 代码块。";
+const POLISH_SYSTEM_PROMPT: &str =
+    "你是中文写作助手，只输出润色后的完整正文，保持原意与结构，不要解释、不要使用 Markdown 代码块。";
+/// 续写 / 润色的正文长度上限，避免提示词过长
+const MAX_REWRITE_CHARS: usize = 6000;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -189,6 +195,44 @@ fn truncate_chars(value: &str, max: usize) -> String {
         result.push(ch);
     }
     result
+}
+
+/// 去掉模型可能包裹的 Markdown 代码块
+fn strip_code_fence(content: &str) -> String {
+    let trimmed = content.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let rest = rest.trim();
+        let rest = rest
+            .strip_prefix("text")
+            .or_else(|| rest.strip_prefix("markdown"))
+            .unwrap_or(rest)
+            .trim();
+        return rest.strip_suffix("```").unwrap_or(rest).trim().to_string();
+    }
+    trimmed.to_string()
+}
+
+/// 校验续写 / 润色的输入正文，返回去空白后的文本
+fn prepare_rewrite_source(content: &str, action: &str) -> Result<String, String> {
+    let source = content.trim();
+    if source.is_empty() {
+        return Err(format!("便签内容为空，无法{action}"));
+    }
+    if source.chars().count() > MAX_REWRITE_CHARS {
+        return Err(format!(
+            "便签内容过长，{action}最多支持 {MAX_REWRITE_CHARS} 个字符"
+        ));
+    }
+    Ok(source.to_string())
+}
+
+/// 统一清理模型回复；空内容视为失败
+fn finish_rewrite(reply: String) -> Result<String, String> {
+    let text = strip_code_fence(&reply);
+    if text.is_empty() {
+        return Err("AI 返回内容为空".to_string());
+    }
+    Ok(text)
 }
 
 fn emit_notes_updated(app: &AppHandle) {
@@ -964,4 +1008,33 @@ pub fn ai_apply_merge(
         }
         _ => Err(format!("未知便签类型：{kind}")),
     }
+}
+
+/// 一键续写：基于现有正文继续补充描述，只返回需要追加的新内容
+#[tauri::command]
+pub async fn ai_continue_note(
+    content: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let source = prepare_rewrite_source(&content, "续写")?;
+    let config = load_ai_config(&state, true)?;
+    let prompt = format!(
+        "请基于下面的便签内容继续补充描述，保持原有语气、要点与 Markdown 结构，\
+         只输出需要追加的新内容，不要重复原文：\n\n{source}"
+    );
+    let reply = chat_completion(&config, CONTINUE_SYSTEM_PROMPT, &prompt).await?;
+    finish_rewrite(reply)
+}
+
+/// AI 优化描述：润色现有正文，使其更通顺、易理解
+#[tauri::command]
+pub async fn ai_polish_note(content: String, state: State<'_, AppState>) -> Result<String, String> {
+    let source = prepare_rewrite_source(&content, "优化")?;
+    let config = load_ai_config(&state, true)?;
+    let prompt = format!(
+        "请优化下面的便签内容，让语句更通顺、更易理解；保持原意、信息量与 Markdown 结构，\
+         只输出优化后的完整正文：\n\n{source}"
+    );
+    let reply = chat_completion(&config, POLISH_SYSTEM_PROMPT, &prompt).await?;
+    finish_rewrite(reply)
 }

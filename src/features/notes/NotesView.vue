@@ -15,10 +15,13 @@ import {
   aiApplyMerge,
   aiApplyCategories,
   aiApplyTags,
+  aiContinueNote,
+  aiPolishNote,
   aiSuggestNotes,
   exportNoteMarkdown,
   ocrImage,
 } from '../../lib/api'
+import { registerContextActions } from '../../lib/contextActions'
 import { extractTaskLines, renderMarkdown, toggleTaskAt } from '../../lib/markdown'
 import type {
   AiCategorySuggestion,
@@ -81,6 +84,79 @@ const aiSelectedCount = computed(
     checkedMergeIndexes.value.length +
     checkedPromoteIds.value.length,
 )
+
+/* ---------- AI 续写 / 优化描述 ---------- */
+const aiWriting = ref(false)
+
+/// 右键菜单只作用于便签正文编辑器
+function isNoteEditor(field: HTMLInputElement | HTMLTextAreaElement): boolean {
+  return (
+    field instanceof HTMLTextAreaElement && field.dataset.noteEditor === 'true'
+  )
+}
+
+async function runAiRewrite(mode: 'continue' | 'polish') {
+  if (aiWriting.value) {
+    return
+  }
+  if (!settingsStore.settings.aiEnabled) {
+    showError(
+      t('AI 处理', 'AI action'),
+      new Error(t('请先在设置中启用 AI', 'Enable AI in Settings first')),
+    )
+    return
+  }
+
+  const source = content.value.trim()
+  if (!source) {
+    showError(
+      t('AI 处理', 'AI action'),
+      new Error(t('便签内容为空', 'The note is empty')),
+    )
+    return
+  }
+
+  aiWriting.value = true
+  try {
+    const result =
+      mode === 'continue'
+        ? await aiContinueNote(source)
+        : await aiPolishNote(source)
+    const text = result.trim()
+    if (!text) {
+      showError(
+        t('AI 处理失败', 'AI request failed'),
+        new Error(t('AI 返回内容为空', 'AI returned empty content')),
+      )
+      return
+    }
+    content.value =
+      mode === 'continue' ? `${content.value.trimEnd()}\n${text}` : text
+    scheduleSave()
+  } catch (error) {
+    showError(t('AI 处理失败', 'AI request failed'), error)
+  } finally {
+    aiWriting.value = false
+  }
+}
+
+/// 注册正文编辑器的扩展右键菜单，组件卸载时注销
+const disposeContextActions = registerContextActions([
+  {
+    id: 'ai-continue-note',
+    label: () => t('AI 续写', 'AI continue'),
+    match: isNoteEditor,
+    disabled: () => !settingsStore.settings.aiEnabled || aiWriting.value,
+    run: () => runAiRewrite('continue'),
+  },
+  {
+    id: 'ai-polish-note',
+    label: () => t('AI 优化描述', 'AI polish description'),
+    match: isNoteEditor,
+    disabled: () => !settingsStore.settings.aiEnabled || aiWriting.value,
+    run: () => runAiRewrite('polish'),
+  },
+])
 
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
 const previewEl = ref<HTMLDivElement | null>(null)
@@ -995,6 +1071,7 @@ onUnmounted(() => {
   void flushSave()
   detachPreviewListeners()
   store.setPromotableIds([])
+  disposeContextActions()
 })
 </script>
 
@@ -1427,6 +1504,7 @@ onUnmounted(() => {
         v-if="mode === 'edit'"
         ref="textareaEl"
         class="note-textarea"
+        data-note-editor="true"
         :value="content"
         :placeholder="t('记点什么...', 'Jot something down...')"
         spellcheck="false"

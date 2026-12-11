@@ -201,6 +201,8 @@ pub fn run() {
             commands::ai::ai_apply_tags,
             commands::ai::ai_apply_categories,
             commands::ai::ai_apply_merge,
+            commands::ai::ai_continue_note,
+            commands::ai::ai_polish_note,
             commands::ocr::ocr_image,
             commands::autostart::set_auto_start,
             commands::settings::get_settings,
