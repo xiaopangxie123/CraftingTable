@@ -16,12 +16,18 @@ const DEFAULT_SETTINGS: Settings = {
   aiEndpoint: '',
   aiModel: '',
   aiApiKey: '',
+  aiTtlEnabled: false,
+  ocrEnabled: false,
+  ocrEndpoint: '',
+  ocrModel: '',
+  ocrApiKey: '',
   sharePort: 8787,
   shareTtlMinutes: 30,
   shareTunnelEnabled: false,
   shareTunnelUrl: '',
   shareOneTime: true,
   sharePermanent: false,
+  receiveEnabled: false,
   edgeSenseWidth: 8,
   edgeTriggerDelayMs: 150,
   edgeZoneOffsetPercent: 0,
@@ -29,6 +35,8 @@ const DEFAULT_SETTINGS: Settings = {
   habitStatsEnabled: false,
   habitHintEnabled: true,
   updateCheckEnabled: true,
+  actionsViewMode: 'list',
+  folderDragMode: 'zip',
 }
 
 const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
@@ -108,6 +116,19 @@ export const useSettingsStore = defineStore('settings', {
       }
       this.settings.accentColor = color
       this.applyAccent()
+      return saved
+    },
+
+    /// 持久化自定义功能的列表 / 大图标视图
+    async setActionsViewMode(mode: 'list' | 'grid'): Promise<boolean> {
+      let saved = true
+      try {
+        await saveSetting('actions_view_mode', mode)
+      } catch (error) {
+        console.warn('保存自定义功能视图失败', error)
+        saved = false
+      }
+      this.settings.actionsViewMode = mode
       return saved
     },
 

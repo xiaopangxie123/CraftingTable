@@ -1,0 +1,365 @@
+//! 局域网收取：同一局域网（或已配置的公网地址）的设备可通过浏览器打开一个简单网页，
+//! 把文本发送到本机 CraftingTable，收到后直接加入临时便签。
+//! 默认关闭，仅在设置中开启后启动；不提供鉴权，请只在可信网络内使用。
+
+use std::sync::{Mutex as StdMutex, OnceLock};
+
+use axum::extract::{DefaultBodyLimit, State as AxumState};
+use axum::http::{header::CONTENT_TYPE, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use super::share::{
+    lan_ip, notify, now_millis, public_base_url, read_bool_setting, read_text_setting,
+};
+use crate::commands::habit::record_habit_event;
+use crate::commands::notes::derive_title;
+use crate::models::TempNote;
+use crate::state::AppState;
+
+/// 收取服务端口；与文件分享（默认 8787）错开
+const RECEIVE_PORT: u16 = 8788;
+/// 单条备忘的最大字符数
+const MAX_TEXT_CHARS: usize = 20_000;
+
+static RECEIVE: OnceLock<StdMutex<Option<RunningReceive>>> = OnceLock::new();
+
+fn receive_state() -> &'static StdMutex<Option<RunningReceive>> {
+    RECEIVE.get_or_init(|| StdMutex::new(None))
+}
+
+fn lock_state() -> std::sync::MutexGuard<'static, Option<RunningReceive>> {
+    receive_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+struct RunningReceive {
+    session_id: u64,
+    url: String,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiveInfo {
+    pub active: bool,
+    pub url: String,
+    pub port: u16,
+}
+
+const RECEIVE_PAGE: &str = r##"<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>发送到 CraftingTable</title>
+<style>
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 18px;
+  background: #f5f5f7;
+  color: #1c1c1e;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+main {
+  width: 100%;
+  max-width: 420px;
+  padding: 22px;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
+}
+h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
+.hint { margin: 0 0 14px; font-size: 13px; line-height: 1.6; color: #6b6b70; }
+textarea {
+  width: 100%;
+  min-height: 180px;
+  padding: 12px;
+  border: 1px solid #d8d8dc;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.6;
+  resize: vertical;
+}
+textarea:focus { outline: 2px solid #6c5ce7; outline-offset: -1px; border-color: transparent; }
+button {
+  width: 100%;
+  margin-top: 14px;
+  padding: 12px;
+  border: none;
+  border-radius: 10px;
+  background: #6c5ce7;
+  color: #fff;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+button:disabled { opacity: 0.55; cursor: default; }
+.status { min-height: 20px; margin: 12px 0 0; font-size: 13px; color: #6b6b70; }
+.status.error { color: #d0342c; }
+@media (prefers-color-scheme: dark) {
+  body { background: #161618; color: #ececf1; }
+  main { background: #202024; box-shadow: none; }
+  textarea { border-color: #3a3a40; }
+  .hint, .status { color: #9b9ba3; }
+}
+</style>
+</head>
+<body>
+<main>
+  <h1>发送到 CraftingTable</h1>
+  <p class="hint">内容会作为一条临时便签出现在电脑上，退出 CraftingTable 后即丢失。</p>
+  <textarea id="text" placeholder="写点什么…" autofocus></textarea>
+  <button id="send" type="button">发送</button>
+  <p id="status" class="status" role="status"></p>
+</main>
+<script>
+var text = document.getElementById('text');
+var btn = document.getElementById('send');
+var status = document.getElementById('status');
+
+function setStatus(message, isError) {
+  status.textContent = message;
+  status.className = isError ? 'status error' : 'status';
+}
+
+async function send() {
+  var value = text.value.trim();
+  if (!value) {
+    setStatus('内容不能为空', true);
+    return;
+  }
+  btn.disabled = true;
+  setStatus('发送中…', false);
+  try {
+    var res = await fetch('/receive', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: value
+    });
+    if (!res.ok) {
+      throw new Error((await res.text()) || '发送失败');
+    }
+    text.value = '';
+    setStatus('已发送，可以继续写下一段', false);
+    text.focus();
+  } catch (err) {
+    setStatus(err && err.message ? err.message : '发送失败，请确认电脑端已开启收取', true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+btn.addEventListener('click', send);
+text.addEventListener('keydown', function (event) {
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    send();
+  }
+});
+</script>
+</body>
+</html>"##;
+
+async fn page_handler() -> Response {
+    let mut response = RECEIVE_PAGE.into_response();
+    response.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    response
+}
+
+/// 接收一段文本并写入临时便签
+async fn receive_handler(AxumState(app): AxumState<AppHandle>, body: String) -> Response {
+    let text = body.trim();
+    if text.is_empty() {
+        return (StatusCode::BAD_REQUEST, "内容不能为空").into_response();
+    }
+
+    let content: String = text.chars().take(MAX_TEXT_CHARS).collect();
+    let state = app.state::<AppState>();
+    let id = state
+        .next_temp_note_id
+        .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    let now = now_millis();
+    let note = TempNote {
+        id,
+        title: derive_title(&content),
+        content,
+        tags: Vec::new(),
+        category: String::new(),
+        ttl_hours: None,
+        expires_at: None,
+        pinned: false,
+        created_at: now,
+        updated_at: now,
+    };
+
+    match state.temp_notes.lock() {
+        Ok(mut notes) => notes.push(note.clone()),
+        Err(_) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "临时便签锁不可用").into_response();
+        }
+    }
+
+    if let Err(err) = app.emit("temp-notes-updated", ()) {
+        log::warn!("发送 temp-notes-updated 事件失败：{err}");
+    }
+    record_habit_event(state.inner(), "notes", "receive", "");
+    log::info!("收取到一条备忘：{}", note.title);
+
+    let preview: String = note
+        .content
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(40)
+        .collect();
+    notify(
+        &app,
+        &crate::i18n::tr("收到一条备忘", "Memo received"),
+        &if preview.is_empty() {
+            crate::i18n::tr("已加入临时便签", "Added to temporary notes").to_string()
+        } else {
+            preview
+        },
+    );
+
+    StatusCode::OK.into_response()
+}
+
+/// 启动收取服务；已启动时直接返回现有地址
+pub async fn start_server(app: AppHandle) -> Result<ReceiveInfo, String> {
+    if let Some(info) = current_info() {
+        return Ok(info);
+    }
+
+    let (tunnel_enabled, tunnel_url) = {
+        let state = app.state::<AppState>();
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "数据库连接锁不可用".to_string())?;
+        (
+            read_bool_setting(&conn, "share_tunnel_enabled", false),
+            read_text_setting(&conn, "share_tunnel_url", ""),
+        )
+    };
+
+    let router = Router::new()
+        .route("/", get(page_handler))
+        .route("/receive", post(receive_handler))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .with_state(app.clone());
+
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", RECEIVE_PORT))
+        .await
+        .map_err(|err| {
+            log::error!("启动收取服务失败（端口 {RECEIVE_PORT}）：{err}");
+            format!("启动收取服务失败（端口 {RECEIVE_PORT} 可能被占用）：{err}")
+        })?;
+
+    let ip = lan_ip().unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    let lan_url = format!("http://{}:{RECEIVE_PORT}", ip);
+    // 配置了公网地址时优先展示，供用户自行做端口转发或隧道
+    let url = if tunnel_enabled {
+        match public_base_url(&tunnel_url) {
+            Some(base) => base,
+            None => {
+                log::warn!("已配置公网地址但无效（{tunnel_url}），收取使用局域网地址");
+                lan_url
+            }
+        }
+    } else {
+        lan_url
+    };
+
+    let session_id: u64 = rand::random();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    tauri::async_runtime::spawn(async move {
+        let server = axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                let shutdown_rx = shutdown_rx;
+                let _ = &mut shutdown_rx.await;
+            });
+        if let Err(err) = server.await {
+            log::error!("收取服务异常退出：{err}");
+        }
+
+        let mut guard = lock_state();
+        if matches!(guard.as_ref(), Some(running) if running.session_id == session_id) {
+            *guard = None;
+            log::info!("收取服务已停止");
+        }
+    });
+
+    {
+        let mut guard = lock_state();
+        *guard = Some(RunningReceive {
+            session_id,
+            url: url.clone(),
+            shutdown: Some(shutdown_tx),
+        });
+    }
+
+    log::info!("收取服务已启动：{url}");
+    Ok(ReceiveInfo {
+        active: true,
+        url,
+        port: RECEIVE_PORT,
+    })
+}
+
+fn current_info() -> Option<ReceiveInfo> {
+    let guard = lock_state();
+    guard.as_ref().map(|running| ReceiveInfo {
+        active: true,
+        url: running.url.clone(),
+        port: RECEIVE_PORT,
+    })
+}
+
+/// 开启收取（设置中打开开关时调用）
+#[tauri::command]
+pub async fn start_receive(app: AppHandle) -> Result<ReceiveInfo, String> {
+    start_server(app).await
+}
+
+/// 关闭收取服务
+#[tauri::command]
+pub fn stop_receive() -> Result<(), String> {
+    let shutdown = {
+        let mut guard = lock_state();
+        guard.take().and_then(|mut running| running.shutdown.take())
+    };
+    if let Some(sender) = shutdown {
+        let _ = sender.send(());
+    }
+    log::info!("收取服务已关闭");
+    Ok(())
+}
+
+/// 查询收取服务状态
+#[tauri::command]
+pub fn get_receive_status(_state: State<'_, AppState>) -> Result<ReceiveInfo, String> {
+    Ok(current_info().unwrap_or(ReceiveInfo {
+        active: false,
+        url: String::new(),
+        port: RECEIVE_PORT,
+    }))
+}

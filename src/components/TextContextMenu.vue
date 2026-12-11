@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { readClipboardText, writeClipboardText } from '../lib/api'
+import {
+  extraContextActions,
+  type ContextMenuAction,
+} from '../lib/contextActions'
 import { t } from '../lib/i18n'
 
 type EditableField = HTMLInputElement | HTMLTextAreaElement
@@ -25,6 +29,35 @@ const rangeStart = ref(0)
 const rangeEnd = ref(0)
 
 const hasSelection = computed(() => selectionText.value.length > 0)
+
+/// 当前输入框匹配到的扩展菜单项（如便签的 AI 续写 / 优化）
+const matchedActions = computed<ContextMenuAction[]>(() => {
+  const field = editable.value
+  if (!field) {
+    return []
+  }
+  return extraContextActions.value.filter((action) => action.match(field))
+})
+
+/// 正在执行的扩展菜单项，执行期间保持菜单显示并置灰其他项
+const busyActionId = ref('')
+
+async function runExtraAction(action: ContextMenuAction) {
+  const field = editable.value
+  if (!field || busyActionId.value) {
+    return
+  }
+
+  busyActionId.value = action.id
+  try {
+    await action.run(field)
+  } catch (error) {
+    console.warn('[context-menu] 扩展菜单执行失败', error)
+  } finally {
+    busyActionId.value = ''
+    hide()
+  }
+}
 
 function isEditableField(element: Element): element is EditableField {
   if (element instanceof HTMLTextAreaElement) {
@@ -282,6 +315,26 @@ onUnmounted(() => {
         <span>{{ t('全选', 'Select all') }}</span>
         <span class="text-context-shortcut">Ctrl+A</span>
       </button>
+      <template v-if="matchedActions.length > 0">
+        <div class="text-context-divider" />
+        <button
+          v-for="action in matchedActions"
+          :key="action.id"
+          type="button"
+          class="text-context-item"
+          role="menuitem"
+          :disabled="!!busyActionId || (action.disabled?.() ?? false)"
+          @click="runExtraAction(action)"
+        >
+          <span>
+            {{
+              busyActionId === action.id
+                ? t('处理中…', 'Working…')
+                : action.label()
+            }}
+          </span>
+        </button>
+      </template>
     </div>
   </Teleport>
 </template>
@@ -330,5 +383,11 @@ onUnmounted(() => {
 .text-context-shortcut {
   color: var(--text-muted);
   font-size: 10px;
+}
+
+.text-context-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--divider);
 }
 </style>

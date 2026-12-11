@@ -441,6 +441,33 @@ fn emit_files_dropped(app: &AppHandle, paths: &[std::path::PathBuf]) {
     }
 }
 
+/// 拖入窗口：进入拖拽态（显示描边，并暂停边缘悬停预览）
+pub(crate) fn handle_drag_enter(app: &AppHandle) {
+    set_drag_active(app, true);
+    emit_drag_active(app, true);
+}
+
+/// 拖拽离开窗口：退出拖拽态并复位停靠位
+pub(crate) fn handle_drag_leave(app: &AppHandle) {
+    set_drag_active(app, false);
+    emit_drag_active(app, false);
+    schedule_dock_reset(app.clone(), DOCK_DELAY_MS);
+}
+
+/// 放下文件：退出拖拽态、导入文件并复位停靠位
+pub(crate) fn handle_drag_drop(app: &AppHandle, paths: &[std::path::PathBuf]) {
+    set_drag_active(app, false);
+    emit_drag_active(app, false);
+    if !paths.is_empty() {
+        emit_files_dropped(app, paths);
+    }
+    // 拖放属于明确交互，固定窗口，避免鼠标移开后被预览逻辑隐藏
+    app.state::<AppState>()
+        .preview_open
+        .store(false, Ordering::SeqCst);
+    schedule_dock_reset(app.clone(), DOCK_DELAY_MS);
+}
+
 /// 延迟复位停靠位；期间若再次进入拖拽则跳过
 fn schedule_dock_reset(app: AppHandle, delay_ms: u64) {
     let spawned = std::thread::Builder::new()
@@ -472,25 +499,14 @@ pub fn register_main_window_events(app: &AppHandle, window: &WebviewWindow) {
                 // OLE 拖拽随即触发 Leave，导致文件永远放不下来。
                 // 吸顶居中只用于从边缘感应区呼出窗口的场景。
                 log::info!("主窗口拖入");
-                set_drag_active(&app_handle, true);
-                emit_drag_active(&app_handle, true);
+                handle_drag_enter(&app_handle);
             }
             DragDropEvent::Leave => {
-                set_drag_active(&app_handle, false);
-                emit_drag_active(&app_handle, false);
-                schedule_dock_reset(app_handle.clone(), DOCK_DELAY_MS);
+                handle_drag_leave(&app_handle);
             }
             DragDropEvent::Drop { paths, .. } => {
                 log::info!("主窗口放下文件：{:?}", paths);
-                set_drag_active(&app_handle, false);
-                emit_drag_active(&app_handle, false);
-                emit_files_dropped(&app_handle, paths);
-                // 拖放属于明确交互，固定窗口，避免鼠标移开后被预览逻辑隐藏
-                app_handle
-                    .state::<AppState>()
-                    .preview_open
-                    .store(false, Ordering::SeqCst);
-                schedule_dock_reset(app_handle.clone(), DOCK_DELAY_MS);
+                handle_drag_drop(&app_handle, paths);
             }
             _ => {}
         },
@@ -520,15 +536,11 @@ pub fn register_sentinel_events(app: &AppHandle, sentinel: &WebviewWindow) {
         match drag_event {
             DragDropEvent::Enter { .. } => {
                 reveal_main(&app_handle);
-                set_drag_active(&app_handle, true);
-                emit_drag_active(&app_handle, true);
+                handle_drag_enter(&app_handle);
             }
             DragDropEvent::Drop { paths, .. } => {
                 reveal_main(&app_handle);
-                emit_files_dropped(&app_handle, paths);
-                set_drag_active(&app_handle, false);
-                emit_drag_active(&app_handle, false);
-                schedule_dock_reset(app_handle.clone(), DOCK_DELAY_MS);
+                handle_drag_drop(&app_handle, paths);
             }
             _ => {}
         }

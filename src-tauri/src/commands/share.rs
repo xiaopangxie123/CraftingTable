@@ -83,7 +83,7 @@ pub struct ShareInfo {
     pub files: Vec<ShareFileLink>,
 }
 
-fn now_millis() -> i64 {
+pub(crate) fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as i64)
@@ -132,7 +132,7 @@ fn read_int_setting(conn: &Connection, key: &str, default: i64) -> i64 {
     .unwrap_or(default)
 }
 
-fn read_bool_setting(conn: &Connection, key: &str, default: bool) -> bool {
+pub(crate) fn read_bool_setting(conn: &Connection, key: &str, default: bool) -> bool {
     conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
         row.get::<_, String>(0)
     })
@@ -143,6 +143,28 @@ fn read_bool_setting(conn: &Connection, key: &str, default: bool) -> bool {
     .unwrap_or(default)
 }
 
+pub(crate) fn read_text_setting(conn: &Connection, key: &str, default: &str) -> String {
+    conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+        row.get::<_, String>(0)
+    })
+    .optional()
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| default.to_string())
+}
+
+/// 校验并规范化公网地址：仅接受 http(s)，去掉末尾斜杠
+pub(crate) fn public_base_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.chars().count() > 512 {
+        return None;
+    }
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
 /// 128 位随机 token，32 位十六进制字符串
 fn random_token() -> String {
     let mut bytes = [0u8; 16];
@@ -150,7 +172,7 @@ fn random_token() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn lan_ip() -> Option<IpAddr> {
+pub(crate) fn lan_ip() -> Option<IpAddr> {
     // UDP connect 不会发送数据，只用于让系统选择出口网卡地址
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("8.8.8.8:80").ok()?;
@@ -170,7 +192,7 @@ fn percent_encode(value: &str) -> String {
     encoded
 }
 
-fn notify(app: &AppHandle, title: &str, body: &str) {
+pub(crate) fn notify(app: &AppHandle, title: &str, body: &str) {
     use tauri_plugin_notification::NotificationExt;
 
     if let Err(err) = app.notification().builder().title(title).body(body).show() {
@@ -278,7 +300,7 @@ pub async fn start_share(
         return Err("请先选择要分享的文件".to_string());
     }
 
-    let (port, default_ttl_minutes, one_time, permanent, records) = {
+    let (port, default_ttl_minutes, one_time, permanent, tunnel_enabled, tunnel_url, records) = {
         let conn = state
             .db
             .lock()
@@ -287,6 +309,8 @@ pub async fn start_share(
         let default_ttl_minutes = read_int_setting(&conn, "share_ttl_minutes", 30).clamp(1, 1440);
         let one_time = read_bool_setting(&conn, "share_one_time", true);
         let permanent = read_bool_setting(&conn, "share_permanent", false);
+        let tunnel_enabled = read_bool_setting(&conn, "share_tunnel_enabled", false);
+        let tunnel_url = read_text_setting(&conn, "share_tunnel_url", "");
 
         let mut stmt = conn
             .prepare("SELECT id, name, stored_path, is_dir FROM files WHERE id = ?1")
@@ -313,6 +337,8 @@ pub async fn start_share(
             default_ttl_minutes,
             one_time,
             permanent,
+            tunnel_enabled,
+            tunnel_url,
             records,
         )
     };
@@ -438,7 +464,22 @@ pub async fn start_share(
         })?;
 
     let ip = lan_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
-    let url = format!("http://{ip}:{port}");
+    let lan_url = format!("http://{ip}:{port}");
+    // 配置了公网地址时优先使用，便于用户自行通过端口转发或第三方隧道分享到公网
+    let url = if tunnel_enabled {
+        match public_base_url(&tunnel_url) {
+            Some(base) => {
+                log::info!("使用公网分享地址：{base}（本机端口 {port}）");
+                base
+            }
+            None => {
+                log::warn!("公网分享已启用但地址无效（{tunnel_url}），本次使用局域网地址");
+                lan_url
+            }
+        }
+    } else {
+        lan_url
+    };
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let cleanup_token = session_token.clone();
     let cleanup_app = app.clone();

@@ -134,6 +134,34 @@ pub fn write_clipboard_text(text: String) -> Result<(), String> {
         .map_err(|err| format!("写入剪贴板失败：{err}"))
 }
 
+/// 便签推入剪贴板：同时写入系统剪贴板与历史
+#[tauri::command]
+pub fn push_clipboard_text(
+    text: String,
+    app: AppHandle,
+    state: State<AppState>,
+) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("内容为空，无法加入剪贴板历史".to_string());
+    }
+
+    {
+        let mut clipboard = arboard::Clipboard::new().map_err(|err| {
+            log::error!("打开系统剪贴板失败：{err}");
+            format!("打开系统剪贴板失败：{err}")
+        })?;
+        clipboard.set_text(text.clone()).map_err(|err| {
+            log::error!("写入系统剪贴板失败：{err}");
+            format!("写入系统剪贴板失败：{err}")
+        })?;
+    }
+
+    crate::services::clipboard_watcher::push_text(&app, &text)?;
+    // 只记录动作，不记录剪贴板内容
+    record_habit_event(state.inner(), "clipboard", "push", "");
+    Ok(())
+}
+
 #[tauri::command]
 pub fn clear_clipboard(app: AppHandle, state: State<AppState>) -> Result<usize, String> {
     let deleted = {

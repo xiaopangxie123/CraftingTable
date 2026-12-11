@@ -7,6 +7,7 @@ import {
   createMacro,
   deleteMacro,
   getHabitSummary,
+  getReceiveStatus,
   getStorageInfo,
   listMacros,
   migrateStorage,
@@ -15,6 +16,8 @@ import {
   saveSetting,
   setAutoStart,
   setMacroEnabled,
+  startReceive,
+  stopReceive,
   updateMacro,
   updateShortcut,
 } from '../../lib/api'
@@ -25,6 +28,7 @@ import type {
   Macro,
   MacroAction,
   MacroActionType,
+  ReceiveInfo,
   StorageInfo,
   Theme,
 } from '../../lib/types'
@@ -40,7 +44,19 @@ type SettingsCategory = 'general' | 'interaction' | 'features' | 'data'
 const settingsCategory = ref<SettingsCategory>('general')
 const settingsBody = ref<HTMLElement | null>(null)
 
-watch(settingsCategory, () => {
+/// 分类顺序，用于决定切换时内容向左还是向右滑入
+const CATEGORY_ORDER: SettingsCategory[] = [
+  'general',
+  'interaction',
+  'features',
+  'data',
+]
+const slideDirection = ref<'forward' | 'backward'>('forward')
+
+watch(settingsCategory, (next, prev) => {
+  const nextIndex = CATEGORY_ORDER.indexOf(next)
+  const prevIndex = prev ? CATEGORY_ORDER.indexOf(prev) : nextIndex
+  slideDirection.value = nextIndex >= prevIndex ? 'forward' : 'backward'
   settingsBody.value?.scrollTo({ top: 0 })
 })
 
@@ -758,6 +774,64 @@ async function onAiEnabledChange(event: Event) {
   }
 }
 
+/// 切换 AI 停留时间推荐（手动开启，消耗 Token）
+async function onAiTtlChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.aiTtlEnabled
+  if (next === current) {
+    return
+  }
+
+  savingAi.value = true
+  try {
+    await saveSetting('ai_ttl_enabled', next ? 'true' : 'false')
+    settingsStore.updateLocal({ aiTtlEnabled: next })
+    aiError.value = ''
+  } catch (error) {
+    input.checked = current
+    aiError.value = errorText(
+      error,
+      t(
+        '保存停留时间推荐开关失败',
+        'Failed to save TTL suggestion toggle',
+      ),
+    )
+    console.warn('[settings] 保存停留时间推荐开关失败', error)
+  } finally {
+    savingAi.value = false
+  }
+}
+
+/* ---------- 文件夹拖出 ---------- */
+
+const savingFolderDrag = ref(false)
+const folderDragError = ref('')
+
+/// 勾选时文件夹拖出打包为 zip，取消时按原目录结构拖出
+async function onFolderDragZipChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked ? 'zip' : 'structure'
+  if (next === settingsStore.settings.folderDragMode) {
+    return
+  }
+
+  savingFolderDrag.value = true
+  try {
+    await saveSetting('folder_drag_mode', next)
+    settingsStore.updateLocal({ folderDragMode: next })
+    folderDragError.value = ''
+  } catch (error) {
+    input.checked = settingsStore.settings.folderDragMode === 'zip'
+    folderDragError.value = errorText(
+      error,
+      t('保存文件夹拖出方式失败', 'Failed to save folder drag mode'),
+    )
+  } finally {
+    savingFolderDrag.value = false
+  }
+}
+
 /// 先落盘当前输入，再用最新配置测试连接
 async function testAiConnection() {
   if (testingAi.value) {
@@ -788,6 +862,101 @@ async function testAiConnection() {
     console.warn('[settings] AI 连接测试失败', error)
   } finally {
     testingAi.value = false
+  }
+}
+
+/* ---------- OCR 设置 ---------- */
+
+const ocrEndpoint = ref(settingsStore.settings.ocrEndpoint)
+const ocrModel = ref(settingsStore.settings.ocrModel)
+const ocrApiKey = ref(settingsStore.settings.ocrApiKey)
+const ocrError = ref('')
+const savingOcr = ref(false)
+
+watch(
+  () => settingsStore.settings.ocrEndpoint,
+  (value) => {
+    ocrEndpoint.value = value
+  },
+)
+watch(
+  () => settingsStore.settings.ocrModel,
+  (value) => {
+    ocrModel.value = value
+  },
+)
+watch(
+  () => settingsStore.settings.ocrApiKey,
+  (value) => {
+    ocrApiKey.value = value
+  },
+)
+
+async function saveOcrText(
+  key: 'ocr_endpoint' | 'ocr_model' | 'ocr_api_key',
+  value: string,
+  field: 'ocrEndpoint' | 'ocrModel' | 'ocrApiKey',
+): Promise<void> {
+  const trimmed = value.trim()
+  if (trimmed === settingsStore.settings[field]) {
+    return
+  }
+  savingOcr.value = true
+  try {
+    await saveSetting(key, trimmed)
+    if (field === 'ocrEndpoint') {
+      settingsStore.updateLocal({ ocrEndpoint: trimmed })
+    } else if (field === 'ocrModel') {
+      settingsStore.updateLocal({ ocrModel: trimmed })
+    } else {
+      settingsStore.updateLocal({ ocrApiKey: trimmed })
+    }
+    ocrError.value = ''
+  } catch (error) {
+    ocrError.value = errorText(
+      error,
+      t('保存 OCR 设置失败', 'Failed to save OCR settings'),
+    )
+    console.warn('[settings] 保存 OCR 设置失败', error)
+  } finally {
+    savingOcr.value = false
+  }
+}
+
+function commitOcrEndpoint() {
+  void saveOcrText('ocr_endpoint', ocrEndpoint.value, 'ocrEndpoint')
+}
+
+function commitOcrModel() {
+  void saveOcrText('ocr_model', ocrModel.value, 'ocrModel')
+}
+
+function commitOcrApiKey() {
+  void saveOcrText('ocr_api_key', ocrApiKey.value, 'ocrApiKey')
+}
+
+async function onOcrEnabledChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.ocrEnabled
+  if (next === current) {
+    return
+  }
+
+  savingOcr.value = true
+  try {
+    await saveSetting('ocr_enabled', next ? 'true' : 'false')
+    settingsStore.updateLocal({ ocrEnabled: next })
+    ocrError.value = ''
+  } catch (error) {
+    input.checked = current
+    ocrError.value = errorText(
+      error,
+      t('保存 OCR 开关失败', 'Failed to save OCR toggle'),
+    )
+    console.warn('[settings] 保存 OCR 开关失败', error)
+  } finally {
+    savingOcr.value = false
   }
 }
 
@@ -1258,18 +1427,80 @@ async function onShareTunnelChange(event: Event) {
 }
 
 async function commitShareTunnelUrl() {
-  const trimmed = shareTunnelUrl.value.trim()
+  // 去掉末尾斜杠，避免生成 //s/ 这类重复分隔符
+  const trimmed = shareTunnelUrl.value.trim().replace(/\/+$/, '')
   if (trimmed === settingsStore.settings.shareTunnelUrl) {
     shareTunnelUrl.value = trimmed
     return
   }
-  await persistShareSetting(
+  const saved = await persistShareSetting(
     'share_tunnel_url',
     trimmed,
     () => settingsStore.updateLocal({ shareTunnelUrl: trimmed }),
-    t('保存隧道地址失败', 'Failed to save tunnel address'),
+    t('保存公网地址失败', 'Failed to save public address'),
   )
-  shareTunnelUrl.value = trimmed
+  shareTunnelUrl.value = saved ? trimmed : settingsStore.settings.shareTunnelUrl
+}
+
+/* ---------- 收取 ---------- */
+
+const receiveInfo = ref<ReceiveInfo | null>(null)
+const receiveSettingsError = ref('')
+const savingReceive = ref(false)
+
+/// 开启收取后同步服务状态：服务可能因端口占用而未能启动
+watch(
+  () => settingsStore.settings.receiveEnabled,
+  (enabled) => {
+    if (!enabled) {
+      receiveInfo.value = null
+      return
+    }
+    void getReceiveStatus()
+      .then((info) => {
+        receiveInfo.value = info
+      })
+      .catch((error) => {
+        console.warn('[settings] 读取收取状态失败', error)
+      })
+  },
+  { immediate: true },
+)
+
+async function onReceiveChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.receiveEnabled
+  if (next === current) {
+    return
+  }
+
+  savingReceive.value = true
+  receiveSettingsError.value = ''
+  try {
+    await saveSetting('receive_enabled', next ? 'true' : 'false')
+    settingsStore.updateLocal({ receiveEnabled: next })
+    if (next) {
+      receiveInfo.value = await startReceive()
+    } else {
+      await stopReceive()
+      receiveInfo.value = null
+    }
+  } catch (error) {
+    input.checked = current
+    receiveSettingsError.value = errorText(
+      error,
+      t('切换收取开关失败', 'Failed to toggle receiving'),
+    )
+    console.warn('[settings] 切换收取失败', error)
+  } finally {
+    savingReceive.value = false
+  }
+}
+
+/// 输入框获得焦点时全选，方便直接复制访问地址
+function selectReceiveUrl(event: FocusEvent) {
+  ;(event.target as HTMLInputElement).select()
 }
 
 /* ---------- 使用习惯 ---------- */
@@ -1496,6 +1727,14 @@ async function confirmClearHabitStats() {
         ref="settingsBody"
         class="settings-body"
       >
+        <Transition
+          :name="`settings-${slideDirection}`"
+          mode="out-in"
+        >
+          <div
+            :key="settingsCategory"
+            class="settings-category-panel"
+          >
         <section
           v-if="settingsCategory === 'general'"
           class="settings-section"
@@ -1924,6 +2163,45 @@ async function confirmClearHabitStats() {
           class="settings-section"
         >
           <h3 class="settings-section-title">
+            {{ t('文件', 'Files') }}
+          </h3>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="folder-drag-zip"
+            >
+              {{ t('文件夹拖出打包为 zip', 'Pack folders as zip when dragged out') }}
+            </label>
+            <input
+              id="folder-drag-zip"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.folderDragMode === 'zip'"
+              :disabled="savingFolderDrag"
+              @change="onFolderDragZipChange"
+            >
+          </div>
+          <p class="settings-hint">
+            {{
+              t(
+                '拖出文件夹时用 7-Zip 组件打包成 zip；关闭后按原目录结构直接拖出（由资源管理器复制）。',
+                'Folders are packed into a zip with the 7-Zip library. Turn this off to drag out the original folder structure instead.',
+              )
+            }}
+          </p>
+          <p
+            v-if="folderDragError"
+            class="settings-error"
+          >
+            {{ folderDragError }}
+          </p>
+        </section>
+
+        <section
+          v-if="settingsCategory === 'features'"
+          class="settings-section"
+        >
+          <h3 class="settings-section-title">
             {{ t('AI 整理', 'AI organize') }}
           </h3>
           <div class="settings-row">
@@ -1998,6 +2276,30 @@ async function confirmClearHabitStats() {
             >
           </div>
           <div class="settings-row">
+            <label
+              class="settings-label"
+              for="ai-ttl-enabled"
+            >
+              {{ t('AI 识别停留时间', 'AI TTL parsing') }}
+            </label>
+            <input
+              id="ai-ttl-enabled"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.aiTtlEnabled"
+              :disabled="savingAi"
+              @change="onAiTtlChange"
+            >
+          </div>
+          <p class="settings-hint">
+            {{
+              t(
+                '临时便签停止修改 3 秒后，从正文里识别你写的时间（如「1 小时后」「今晚 8 点」）并给出停留时长建议，不会自动设置；会产生额外 Token 消耗。',
+                'After you stop editing a temporary note for 3 seconds, the time you wrote (e.g. "in 1 hour", "tonight 8pm") is parsed into a suggested keep time. Never applied automatically; uses extra tokens.',
+              )
+            }}
+          </p>
+          <div class="settings-row">
             <span class="settings-label">{{ t('连接测试', 'Connection test') }}</span>
             <button
               type="button"
@@ -2029,6 +2331,100 @@ async function confirmClearHabitStats() {
               t(
                 'AI 默认关闭；仅在点击「AI 整理 / AI 分组」或「测试连接」时联网，Key 仅保存在本地数据库。',
                 'AI is off by default. It only goes online when you click "AI organize / AI group" or "Test connection"; the key is stored only in the local database.',
+              )
+            }}
+          </p>
+        </section>
+
+        <section
+          v-if="settingsCategory === 'features'"
+          class="settings-section"
+        >
+          <h3 class="settings-section-title">
+            {{ t('图片文字识别（OCR）', 'Image text recognition (OCR)') }}
+          </h3>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="ocr-enabled"
+            >
+              {{ t('启用 OCR', 'Enable OCR') }}
+            </label>
+            <input
+              id="ocr-enabled"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.ocrEnabled"
+              :disabled="savingOcr"
+              @change="onOcrEnabledChange"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="ocr-endpoint"
+            >
+              {{ t('接口地址', 'Endpoint') }}
+            </label>
+            <input
+              id="ocr-endpoint"
+              v-model="ocrEndpoint"
+              class="text-input"
+              type="url"
+              placeholder="https://api.openai.com/v1"
+              :disabled="savingOcr"
+              @change="commitOcrEndpoint"
+              @blur="commitOcrEndpoint"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="ocr-model"
+            >
+              {{ t('模型', 'Model') }}
+            </label>
+            <input
+              id="ocr-model"
+              v-model="ocrModel"
+              class="text-input"
+              type="text"
+              placeholder="gpt-4o-mini"
+              :disabled="savingOcr"
+              @change="commitOcrModel"
+              @blur="commitOcrModel"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="ocr-api-key"
+            >
+              API Key
+            </label>
+            <input
+              id="ocr-api-key"
+              v-model="ocrApiKey"
+              class="text-input"
+              type="password"
+              :placeholder="t('留空表示无需鉴权', 'Leave blank if no auth required')"
+              autocomplete="off"
+              :disabled="savingOcr"
+              @change="commitOcrApiKey"
+              @blur="commitOcrApiKey"
+            >
+          </div>
+          <p
+            v-if="ocrError"
+            class="settings-error"
+          >
+            {{ ocrError }}
+          </p>
+          <p class="settings-hint">
+            {{
+              t(
+                'OCR 默认关闭；在便签页点击「识图」选择图片后，才会把该图片发送到上述接口识别文字，结果直接写入一条临时便签。',
+                'OCR is off by default. When you click "OCR" in Notes and pick an image, only that image is sent to the endpoint above, and the recognized text is written into a temporary note.',
               )
             }}
           </p>
@@ -2366,7 +2762,7 @@ async function confirmClearHabitStats() {
           class="settings-section"
         >
           <h3 class="settings-section-title">
-            {{ t('局域网共享', 'LAN sharing') }}
+            {{ t('文件分享', 'File sharing') }}
           </h3>
           <div class="settings-row">
             <label
@@ -2443,7 +2839,7 @@ async function confirmClearHabitStats() {
               class="settings-label"
               for="share-tunnel"
             >
-              {{ t('公网隧道', 'Public tunnel') }}
+              {{ t('公网分享', 'Public sharing') }}
             </label>
             <input
               id="share-tunnel"
@@ -2459,14 +2855,19 @@ async function confirmClearHabitStats() {
               class="settings-label"
               for="share-tunnel-url"
             >
-              {{ t('隧道地址', 'Tunnel URL') }}
+              {{ t('公网地址', 'Public address') }}
             </label>
             <input
               id="share-tunnel-url"
               v-model="shareTunnelUrl"
               class="text-input"
               type="url"
-              :placeholder="t('仅保存，不发起连接', 'Saved only, no connection')"
+              :placeholder="
+                t(
+                  'https://example.com 或 https://example.com:8787',
+                  'https://example.com or https://example.com:8787',
+                )
+              "
               :disabled="savingShare"
               @change="commitShareTunnelUrl"
               @blur="commitShareTunnelUrl"
@@ -2483,18 +2884,105 @@ async function confirmClearHabitStats() {
               settingsStore.settings.shareTunnelEnabled
                 ? settingsStore.settings.shareTunnelUrl
                   ? t(
-                      '公网隧道：未启用（P1 仅保存配置）',
-                      'Public tunnel: not enabled (config only in P1)',
+                      '公网分享：{url}',
+                      'Public sharing: {url}',
+                      { url: settingsStore.settings.shareTunnelUrl },
                     )
-                  : t('公网隧道：未配置', 'Public tunnel: not configured')
-                : t('仅局域网（未启用公网隧道）', 'LAN only (public tunnel off)')
+                  : t(
+                      '公网分享：未填写公网地址，分享链接仍使用局域网地址',
+                      'Public sharing: no public address set, links still use the LAN address',
+                    )
+                : t('仅局域网（未启用公网分享）', 'LAN only (public sharing off)')
             }}
           </p>
           <p class="settings-hint">
             {{
               t(
-                '修改端口或有效期后，需要停止并重新开始分享才会生效。',
-                'After changing the port or expiry, stop and restart sharing for the change to take effect.',
+                '软件不内置内网穿透：请自行通过公网 IP + 端口转发，或使用第三方隧道工具把本机端口 {port} 映射到公网，再填写对应的公网地址。',
+                'No built-in tunneling: forward local port {port} via a public IP/port forwarding or a third-party tunnel, then enter the matching public address here.',
+                { port: String(settingsStore.settings.sharePort) },
+              )
+            }}
+          </p>
+          <p class="settings-hint">
+            {{
+              t(
+                '修改端口、公网地址或有效期后，需要停止并重新开始分享才会生效。',
+                'After changing the port, public address, or expiry, stop and restart sharing for the change to take effect.',
+              )
+            }}
+          </p>
+        </section>
+
+        <section
+          v-if="settingsCategory === 'features'"
+          class="settings-section"
+        >
+          <h3 class="settings-section-title">
+            {{ t('收取', 'Receive') }}
+          </h3>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="receive-enabled"
+            >
+              {{ t('启用收取', 'Enable receiving') }}
+            </label>
+            <input
+              id="receive-enabled"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.receiveEnabled"
+              :disabled="savingReceive"
+              @change="onReceiveChange"
+            >
+          </div>
+          <p class="settings-hint">
+            {{
+              t(
+                '开启后，同一局域网的手机或电脑可用浏览器打开下面的地址，把文字发送到本机，内容会自动加入临时便签；默认关闭，只在应用运行期间有效。',
+                'When enabled, a phone or another computer on the same LAN can open the address below and send text to this computer; the text becomes a temporary note. Off by default and only available while the app is running.',
+              )
+            }}
+          </p>
+          <div
+            v-if="settingsStore.settings.receiveEnabled"
+            class="settings-row"
+          >
+            <label
+              class="settings-label"
+              for="receive-url"
+            >
+              {{ t('访问地址', 'Address') }}
+            </label>
+            <input
+              id="receive-url"
+              class="text-input"
+              type="text"
+              readonly
+              :value="receiveInfo?.url || ''"
+              :placeholder="
+                receiveInfo?.active
+                  ? ''
+                  : t(
+                      '服务未启动，端口 8788 可能被占用',
+                      'Service not running; port 8788 may be in use',
+                    )
+              "
+              @focus="selectReceiveUrl"
+            >
+          </div>
+          <p
+            v-if="receiveSettingsError"
+            class="settings-error"
+          >
+            {{ receiveSettingsError }}
+          </p>
+          <p class="settings-hint">
+            {{
+              t(
+                '服务端口为 8788，不设密码：请只在可信网络内开启。启用“公网分享”并填写公网地址后，这里也会使用该地址，需自行把端口 8788 转发到本机。',
+                'The service listens on port 8788 without a password, so only enable it on trusted networks. When public sharing is enabled with a public address, that address is shown here too; forward port 8788 to this computer yourself.',
               )
             }}
           </p>
@@ -2708,6 +3196,8 @@ async function confirmClearHabitStats() {
             }}
           </p>
         </section>
+          </div>
+        </Transition>
       </div>
     </aside>
   </Transition>

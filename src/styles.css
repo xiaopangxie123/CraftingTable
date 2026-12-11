@@ -220,6 +220,7 @@ button {
   border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
   border-radius: 10px;
   background: var(--accent-soft);
+  animation: slide-down-in 0.18s ease both;
 }
 
 .update-banner-text {
@@ -426,8 +427,46 @@ button {
   overflow-y: auto;
 }
 
+/* 设置分类内容容器：与 settings-body 相同的纵向排布 */
+.settings-category-panel {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 18px;
+}
+
+/* 设置分类切换：与主界面一致的左右滑动（先出后进） */
+.settings-forward-enter-active,
+.settings-forward-leave-active,
+.settings-backward-enter-active,
+.settings-backward-leave-active {
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s ease;
+}
+
+.settings-forward-leave-to {
+  opacity: 0;
+  transform: translateX(-14px);
+}
+
+.settings-forward-enter-from {
+  opacity: 0;
+  transform: translateX(14px);
+}
+
+.settings-backward-leave-to {
+  opacity: 0;
+  transform: translateX(14px);
+}
+
+.settings-backward-enter-from {
+  opacity: 0;
+  transform: translateX(-14px);
+}
+
 .settings-section-title {
-  margin: 0 0 8px;
+  margin: 0 0 12px;
   color: var(--text-muted);
   font-size: 11px;
   font-weight: 600;
@@ -533,12 +572,18 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  /* 文字行不再被 30px 行高垂直居中，避免与上方标题的间距比带框控件更大 */
+  /* 纯文字行保持紧凑，带框控件由自身高度撑开 */
   min-height: 18px;
 }
 
 .settings-row + .settings-row {
   margin-top: 8px;
+}
+
+/* 滑块与开关行留出与带框控件接近的行高，避免相邻行过挤 */
+.settings-row:has(.settings-range),
+.settings-row:has(.settings-toggle) {
+  min-height: 30px;
 }
 
 .settings-slider-wrap {
@@ -573,9 +618,12 @@ button {
 }
 
 .settings-label {
-  flex: 0 0 auto;
+  /* 英文长标签允许收缩换行，避免被右侧滑块覆盖 */
+  flex: 0 1 auto;
+  min-width: 0;
   color: var(--text-secondary);
   font-size: 12px;
+  line-height: 1.4;
 }
 
 .shortcut-display {
@@ -626,6 +674,7 @@ button {
   color: #c46a6a;
   font-size: 11.5px;
   line-height: 1.5;
+  animation: slide-down-in 0.16s ease both;
 }
 
 .number-input {
@@ -902,4 +951,180 @@ input,
 textarea,
 [contenteditable='true'] {
   user-select: text;
+}
+
+/* ---------- 过渡与入场动效 ---------- */
+
+/* 四个主界面切换：按 Tab 顺序左右滑动 + 淡入淡出 */
+.view-forward-enter-active,
+.view-forward-leave-active,
+.view-backward-enter-active,
+.view-backward-leave-active {
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s ease;
+}
+
+/* 切到右侧 Tab：旧视图左滑出，新视图右滑入 */
+.view-forward-leave-to {
+  opacity: 0;
+  transform: translateX(-18px);
+}
+
+.view-forward-enter-from {
+  opacity: 0;
+  transform: translateX(18px);
+}
+
+/* 切到左侧 Tab：方向相反 */
+.view-backward-leave-to {
+  opacity: 0;
+  transform: translateX(18px);
+}
+
+.view-backward-enter-from {
+  opacity: 0;
+  transform: translateX(-18px);
+}
+
+/* 便签 ↔ 剪贴板互转：放大模糊淡出 + 强调色扫过，强调“内容被送到另一边” */
+.view-jump-enter-active,
+.view-jump-leave-active {
+  transition:
+    opacity 0.24s ease,
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.24s ease;
+}
+
+.view-jump-leave-to {
+  opacity: 0;
+  transform: scale(0.93) translateY(-8px);
+  filter: blur(6px);
+}
+
+.view-jump-enter-from {
+  opacity: 0;
+  transform: scale(1.07) translateY(8px);
+  filter: blur(6px);
+}
+
+/* 明确起止滤镜，保证 blur 能平滑插值 */
+.view-jump-enter-to,
+.view-jump-leave-from {
+  filter: blur(0);
+}
+
+/* 跳转瞬间在内容区扫过一层强调色光晕 */
+.content-jump::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+  background: radial-gradient(
+    120% 90% at 50% 50%,
+    color-mix(in srgb, var(--accent) 26%, transparent),
+    transparent 68%
+  );
+  animation: jump-flash 0.58s ease both;
+}
+
+@keyframes jump-flash {
+  0% {
+    opacity: 0;
+  }
+  32% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* 列表行、卡片、错误条、确认条的新增入场 */
+@keyframes fade-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 从上方滑出的提示条 */
+@keyframes slide-down-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 覆盖层与对话框 */
+@keyframes overlay-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes dialog-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 尊重系统的“减少动态效果”设置：关闭全部入场动画 */
+@media (prefers-reduced-motion: reduce) {
+  .view-forward-enter-active,
+  .view-forward-leave-active,
+  .view-backward-enter-active,
+  .view-backward-leave-active,
+  .view-jump-enter-active,
+  .view-jump-leave-active,
+  .settings-forward-enter-active,
+  .settings-forward-leave-active,
+  .settings-backward-enter-active,
+  .settings-backward-leave-active {
+    transition: none;
+  }
+
+  .update-banner,
+  .note-row,
+  .panel-confirm,
+  .delete-confirm,
+  .editor-error,
+  .ai-overlay,
+  .ai-card,
+  .file-row,
+  .files-error,
+  .clear-overlay,
+  .clear-card,
+  .share-card,
+  .settings-error,
+  .clip-item,
+  .clipboard-error,
+  .action-card,
+  .action-tile,
+  .action-editor,
+  .actions-error {
+    animation: none !important;
+  }
+
+  .content-jump::after {
+    animation: none !important;
+    opacity: 0;
+  }
 }

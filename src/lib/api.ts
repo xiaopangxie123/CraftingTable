@@ -5,6 +5,7 @@ import type {
   AiNoteSuggestion,
   AiTagApplyItem,
   ClipItem,
+  FileSourceState,
   HabitSummary,
   Macro,
   MacroAction,
@@ -12,6 +13,7 @@ import type {
   NoteKind,
   QuickAction,
   QuickActionType,
+  ReceiveInfo,
   Settings,
   ShareInfo,
   StorageInfo,
@@ -88,6 +90,19 @@ export function deleteNotes(ids: number[]): Promise<number> {
   return invokeCommand<number>('delete_notes', { ids })
 }
 
+/// 设置永久便签置顶状态
+export function setNotePinned(id: number, pinned: boolean): Promise<Note> {
+  return invokeCommand<Note>('set_note_pinned', { id, pinned })
+}
+
+/// 设置临时便签置顶状态
+export function setTempNotePinned(
+  id: number,
+  pinned: boolean,
+): Promise<TempNote> {
+  return invokeCommand<TempNote>('set_temp_note_pinned', { id, pinned })
+}
+
 export function listTempNotes(): Promise<TempNote[]> {
   return invokeCommand<TempNote[]>('list_temp_notes')
 }
@@ -116,6 +131,11 @@ export function deleteTempNote(id: number): Promise<void> {
   return invokeCommand<void>('delete_temp_note', { id })
 }
 
+/// 批量删除临时便签，返回实际删除条数
+export function deleteTempNotes(ids: number[]): Promise<number> {
+  return invokeCommand<number>('delete_temp_notes', { ids })
+}
+
 export function promoteTempNotes(ids: number[]): Promise<number[]> {
   return invokeCommand<number[]>('promote_temp_notes', { ids })
 }
@@ -130,6 +150,11 @@ export function exportNoteMarkdown(
 
 export function listFiles(): Promise<TempFile[]> {
   return invokeCommand<TempFile[]>('list_files')
+}
+
+/// 轮询源文件状态：普通文件是否被外部修改 / 丢失，文件夹内部文件数量
+export function checkFileSources(): Promise<FileSourceState[]> {
+  return invokeCommand<FileSourceState[]>('check_file_sources')
 }
 
 export function openFile(id: number): Promise<void> {
@@ -168,6 +193,11 @@ export function prepareCut(id: number): Promise<void> {
 
 export function finishCut(id: number, dropped: boolean): Promise<void> {
   return invokeCommand<void>('finish_cut', { id, dropped })
+}
+
+/// 准备拖出的实际路径：文件夹按设置打包成 zip 时返回压缩包路径
+export function prepareDragPath(id: number): Promise<string> {
+  return invokeCommand<string>('prepare_drag_path', { id })
 }
 
 export function getDragIcon(): Promise<string> {
@@ -212,6 +242,21 @@ export function aiApplyMerge(
   })
 }
 
+/// 云端 OCR：识别本地图片中的文字，仅在用户显式触发时联网
+export function ocrImage(path: string): Promise<string> {
+  return invokeCommand<string>('ocr_image', { path })
+}
+
+/// 一键续写：基于现有正文补充描述，返回需要追加的新内容
+export function aiContinueNote(content: string): Promise<string> {
+  return invokeCommand<string>('ai_continue_note', { content })
+}
+
+/// AI 优化描述：润色现有正文，返回完整的新正文
+export function aiPolishNote(content: string): Promise<string> {
+  return invokeCommand<string>('ai_polish_note', { content })
+}
+
 /// 启动局域网分享；仅支持文件，文件夹会被跳过
 export function startShare(fileIds: number[], ttlMinutes?: number): Promise<ShareInfo> {
   return invokeCommand<ShareInfo>('start_share', {
@@ -231,6 +276,21 @@ export function stopShare(): Promise<void> {
 /// 当前分享会话；无活动会话时返回 null
 export function getShareStatus(): Promise<ShareInfo | null> {
   return invokeCommand<ShareInfo | null>('get_share_status')
+}
+
+/// 开启收取：启动浏览器发送备忘的网页服务
+export function startReceive(): Promise<ReceiveInfo> {
+  return invokeCommand<ReceiveInfo>('start_receive')
+}
+
+/// 关闭收取服务
+export function stopReceive(): Promise<void> {
+  return invokeCommand<void>('stop_receive')
+}
+
+/// 收取服务状态；未启动时 active 为 false
+export function getReceiveStatus(): Promise<ReceiveInfo> {
+  return invokeCommand<ReceiveInfo>('get_receive_status')
 }
 
 export function listQuickActions(): Promise<QuickAction[]> {
@@ -334,6 +394,33 @@ export function writeClipboardText(text: string): Promise<void> {
 
 export function clearClipboard(): Promise<number> {
   return invokeCommand<number>('clear_clipboard')
+}
+
+/// 把便签正文推入系统剪贴板与历史
+export function pushClipboardText(text: string): Promise<void> {
+  return invokeCommand<void>('push_clipboard_text', { text })
+}
+
+/// 设置临时便签停留时间；hours 为 null 表示不限
+export function setTempNoteTtl(
+  id: number,
+  hours: number | null,
+): Promise<TempNote> {
+  return invokeCommand<TempNote>('set_temp_note_ttl', { id, hours })
+}
+
+/// 给模型参考的本地当前时间（如 2026-12-11 20:15）
+function localDateTimeText(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+/// AI 解析临时便签正文里的时间信息，换算为建议的停留小时数；返回 null 表示正文没写时间
+export function aiSuggestTtl(content: string): Promise<number | null> {
+  return invokeCommand<number | null>('ai_suggest_ttl', {
+    content,
+    now: localDateTimeText(new Date()),
+  })
 }
 
 /// 记录一次本地习惯事件；detail 仅存放非敏感摘要（如导出目录）

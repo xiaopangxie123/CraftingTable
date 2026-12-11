@@ -9,15 +9,25 @@ import {
   ref,
   watch,
 } from 'vue'
-import { save as saveFileDialog } from '@tauri-apps/plugin-dialog'
+import { open, save as saveFileDialog } from '@tauri-apps/plugin-dialog'
 import { sendNotification } from '@tauri-apps/plugin-notification'
+import { listen } from '@tauri-apps/api/event'
+import type { UnlistenFn } from '@tauri-apps/api/event'
 import {
   aiApplyMerge,
   aiApplyCategories,
   aiApplyTags,
+  aiContinueNote,
+  aiPolishNote,
   aiSuggestNotes,
+  aiSuggestTtl,
   exportNoteMarkdown,
+  listNotes,
+  listTempNotes,
+  ocrImage,
+  pushClipboardText,
 } from '../../lib/api'
+import { registerContextActions } from '../../lib/contextActions'
 import { extractTaskLines, renderMarkdown, toggleTaskAt } from '../../lib/markdown'
 import type {
   AiCategorySuggestion,
@@ -30,10 +40,12 @@ import type {
 } from '../../lib/types'
 import { useNotesStore } from '../../stores/notes'
 import { useSettingsStore } from '../../stores/settings'
+import { useUiStore } from '../../stores/ui'
 import { t } from '../../lib/i18n'
 
 const store = useNotesStore()
 const settingsStore = useSettingsStore()
+const uiStore = useUiStore()
 
 const kind = ref<NoteKind | null>(null)
 const selectedId = ref<number | null>(null)
@@ -51,11 +63,34 @@ const confirmDelete = ref(false)
 const exporting = ref(false)
 const promoting = ref(false)
 const batchDeleting = ref(false)
+/// 正在把正文推入剪贴板
+const pushingClipboard = ref(false)
+/// 推入成功后的短暂提示
+const clipboardPushed = ref(false)
+let clipboardPushedTimer = -1
+
+/* ---------- 临时便签停留时间（TTL） ---------- */
+/// 停留小时数输入，空字符串表示不限
+const ttlHoursInput = ref('')
+/// 当前时间刻度：定时刷新，让到期便签自动变灰
+const nowTick = ref(Date.now())
+/// AI 推荐的小时数与对应便签 id，防止串到其他便签
+const aiTtlSuggestion = ref<number | null>(null)
+const aiTtlNoteId = ref<number | null>(null)
+let ttlSuggestTimer = -1
+let ttlSuggesting = false
+let ttlClockTimer = -1
+/// 后端便签更新事件的取消函数
+const unlistenNoteEvents: UnlistenFn[] = []
+/// 图片 OCR 进行中状态，避免重复触发
+const ocrLoading = ref(false)
 /// 多选升华：勾选的临时便签 id
 const checkedTempIds = ref<number[]>([])
 /// 多选删除：勾选的永久便签 id
 const checkedPermanentIds = ref<number[]>([])
 const confirmBatchDelete = ref(false)
+/// 临时便签批量删除的内联确认
+const confirmTempBatchDelete = ref(false)
 
 /* ---------- AI 整理 ---------- */
 const aiOpen = ref(false)
@@ -77,6 +112,79 @@ const aiSelectedCount = computed(
     checkedPromoteIds.value.length,
 )
 
+/* ---------- AI 续写 / 优化描述 ---------- */
+const aiWriting = ref(false)
+
+/// 右键菜单只作用于便签正文编辑器
+function isNoteEditor(field: HTMLInputElement | HTMLTextAreaElement): boolean {
+  return (
+    field instanceof HTMLTextAreaElement && field.dataset.noteEditor === 'true'
+  )
+}
+
+async function runAiRewrite(mode: 'continue' | 'polish') {
+  if (aiWriting.value) {
+    return
+  }
+  if (!settingsStore.settings.aiEnabled) {
+    showError(
+      t('AI 处理', 'AI action'),
+      new Error(t('请先在设置中启用 AI', 'Enable AI in Settings first')),
+    )
+    return
+  }
+
+  const source = content.value.trim()
+  if (!source) {
+    showError(
+      t('AI 处理', 'AI action'),
+      new Error(t('便签内容为空', 'The note is empty')),
+    )
+    return
+  }
+
+  aiWriting.value = true
+  try {
+    const result =
+      mode === 'continue'
+        ? await aiContinueNote(source)
+        : await aiPolishNote(source)
+    const text = result.trim()
+    if (!text) {
+      showError(
+        t('AI 处理失败', 'AI request failed'),
+        new Error(t('AI 返回内容为空', 'AI returned empty content')),
+      )
+      return
+    }
+    content.value =
+      mode === 'continue' ? `${content.value.trimEnd()}\n${text}` : text
+    scheduleSave()
+  } catch (error) {
+    showError(t('AI 处理失败', 'AI request failed'), error)
+  } finally {
+    aiWriting.value = false
+  }
+}
+
+/// 注册正文编辑器的扩展右键菜单，组件卸载时注销
+const disposeContextActions = registerContextActions([
+  {
+    id: 'ai-continue-note',
+    label: () => t('AI 续写', 'AI continue'),
+    match: isNoteEditor,
+    disabled: () => !settingsStore.settings.aiEnabled || aiWriting.value,
+    run: () => runAiRewrite('continue'),
+  },
+  {
+    id: 'ai-polish-note',
+    label: () => t('AI 优化描述', 'AI polish description'),
+    match: isNoteEditor,
+    disabled: () => !settingsStore.settings.aiEnabled || aiWriting.value,
+    run: () => runAiRewrite('polish'),
+  },
+])
+
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
 const previewEl = ref<HTMLDivElement | null>(null)
 
@@ -89,12 +197,17 @@ interface NoteGroup<T> {
   notes: T[]
 }
 
-/// 按分类分组，保持原有排序；未分类固定放在最后
-function groupByCategory<T extends { category: string }>(
+/// 按分类分组，保持原有排序；置顶便签单独成组放在最前，未分类固定放在最后
+function groupByCategory<T extends { category: string; pinned: boolean }>(
   notes: T[],
 ): NoteGroup<T>[] {
   const groups = new Map<string, NoteGroup<T>>()
+  const pinned: T[] = []
   for (const note of notes) {
+    if (note.pinned) {
+      pinned.push(note)
+      continue
+    }
     const category = note.category.trim()
     const key = category || '__none__'
     let group = groups.get(key)
@@ -109,6 +222,9 @@ function groupByCategory<T extends { category: string }>(
   if (emptyIndex >= 0) {
     const [empty] = result.splice(emptyIndex, 1)
     result.push(empty)
+  }
+  if (pinned.length > 0) {
+    result.unshift({ key: '__pinned__', label: t('置顶', 'Pinned'), notes: pinned })
   }
   return result
 }
@@ -149,6 +265,86 @@ function showError(action: string, error: unknown) {
     detail,
   })
   console.warn(`[notes] ${action}`, error)
+}
+
+/// 两个便签列表容器，用于置顶时计算行位置做 FLIP 动画
+const tempListEl = ref<HTMLElement | null>(null)
+const permListEl = ref<HTMLElement | null>(null)
+
+/// 置顶 / 取消置顶后的 FLIP 动画：被操作的行滑到新位置，其余行平滑让位
+async function animatePinMove(
+  container: HTMLElement | null,
+  pinId: number,
+  action: () => Promise<unknown>,
+) {
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const rowsBefore = new Map<number, number>()
+  if (!reduceMotion && container) {
+    container
+      .querySelectorAll<HTMLElement>('.note-row[data-note-id]')
+      .forEach((row) => {
+        rowsBefore.set(Number(row.dataset.noteId), row.getBoundingClientRect().top)
+      })
+  }
+
+  await action()
+  await nextTick()
+
+  if (reduceMotion || !container) {
+    return
+  }
+
+  container
+    .querySelectorAll<HTMLElement>('.note-row[data-note-id]')
+    .forEach((row) => {
+      const id = Number(row.dataset.noteId)
+      const prevTop = rowsBefore.get(id)
+      if (prevTop === undefined) {
+        return
+      }
+      const deltaY = prevTop - row.getBoundingClientRect().top
+      if (Math.abs(deltaY) < 1) {
+        return
+      }
+      if (id === pinId) {
+        // 被置顶的行滑过其他行时保持在上层
+        row.style.position = 'relative'
+        row.style.zIndex = '1'
+      }
+      // 临时关闭过渡，避免与位移动画叠加
+      row.style.transition = 'none'
+      const animation = row.animate(
+        [{ transform: `translateY(${deltaY}px)` }, { transform: 'none' }],
+        { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      )
+      animation.finished
+        .catch(() => {})
+        .finally(() => {
+          row.style.transition = ''
+        })
+    })
+}
+
+/// 切换临时便签置顶
+async function toggleTempPin(note: TempNote) {
+  try {
+    await animatePinMove(tempListEl.value, note.id, () =>
+      store.toggleTempPin(note.id, !note.pinned),
+    )
+  } catch (error) {
+    showError(t('置顶临时便签失败', 'Failed to pin temporary note'), error)
+  }
+}
+
+/// 切换永久便签置顶
+async function togglePermanentPin(note: Note) {
+  try {
+    await animatePinMove(permListEl.value, note.id, () =>
+      store.togglePermanentPin(note.id, !note.pinned),
+    )
+  } catch (error) {
+    showError(t('置顶便签失败', 'Failed to pin note'), error)
+  }
 }
 
 function formatUpdatedAt(timestamp: number): string {
@@ -238,6 +434,10 @@ async function flushSave() {
       title.value = saved.title
     }
     errorMessage.value = ''
+    if (currentKind === 'temp') {
+      // 内容稳定落盘后再等 3 秒，避免每次按键都消耗 Token
+      scheduleTtlSuggestion()
+    }
   } catch (error) {
     if (version !== saveVersion) {
       return
@@ -274,6 +474,13 @@ function loadEditor(note: Note | TempNote, noteKind: NoteKind) {
     note.title !== deriveTitle(note.content)
   content.value = note.content
   category.value = note.category ?? ''
+  // 只有临时便签有停留时间
+  ttlHoursInput.value =
+    noteKind === 'temp' && (note as TempNote).ttlHours !== null
+      ? String((note as TempNote).ttlHours)
+      : ''
+  cancelTtlSuggestion()
+  nowTick.value = Date.now()
   mode.value = 'edit'
   confirmDelete.value = false
   errorMessage.value = ''
@@ -319,6 +526,39 @@ async function loadNotes() {
   }
 }
 
+/// 外部新增便签（收取 / 宏 / AI）时只合并新条目，避免覆盖正在编辑的本地内容
+async function syncExternalNotes() {
+  try {
+    const [permanent, temp] = await Promise.all([listNotes(), listTempNotes()])
+    const knownTemp = new Set(store.temp.map((note) => note.id))
+    const addedTemp = temp.filter((note) => !knownTemp.has(note.id))
+    if (addedTemp.length > 0) {
+      store.temp = [...addedTemp, ...store.temp]
+    }
+    const knownPermanent = new Set(store.permanent.map((note) => note.id))
+    const addedPermanent = permanent.filter(
+      (note) => !knownPermanent.has(note.id),
+    )
+    if (addedPermanent.length > 0) {
+      store.permanent = [...addedPermanent, ...store.permanent]
+    }
+  } catch (error) {
+    console.warn('[notes] 同步外部便签失败', error)
+  }
+}
+
+/// 消费剪贴板「存为便签」请求：选中并聚焦新建的临时便签
+function applyPendingFocus() {
+  const id = uiStore.consumeFocusTemp()
+  if (id === null) {
+    return
+  }
+  const note = store.temp.find((item) => item.id === id)
+  if (note) {
+    loadEditor(note, 'temp')
+  }
+}
+
 async function selectNote(noteKind: NoteKind, id: number) {
   if (kind.value === noteKind && selectedId.value === id) {
     return
@@ -341,6 +581,60 @@ async function createTempAction() {
     loadEditor(note, 'temp')
   } catch (error) {
     showError(t('新建临时便签失败', 'Failed to create temporary note'), error)
+  }
+}
+
+/// 选择图片 → 云端 OCR → 识别结果直接写入一条临时便签
+async function recognizeImageToNote() {
+  if (ocrLoading.value) {
+    return
+  }
+  if (!settingsStore.settings.ocrEnabled) {
+    showError(
+      t('图片文字识别', 'Image text recognition'),
+      new Error(t('请先在设置中启用 OCR', 'Enable OCR in Settings first')),
+    )
+    return
+  }
+
+  let picked: string | null
+  try {
+    const selected = await open({
+      multiple: false,
+      directory: false,
+      filters: [
+        {
+          name: t('图片', 'Images'),
+          extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
+        },
+      ],
+    })
+    picked = typeof selected === 'string' ? selected : null
+  } catch (error) {
+    showError(t('打开图片选择器失败', 'Failed to open the image picker'), error)
+    return
+  }
+  if (!picked) {
+    return
+  }
+
+  ocrLoading.value = true
+  try {
+    await flushSave()
+    const text = (await ocrImage(picked)).trim()
+    if (!text) {
+      showError(
+        t('图片文字识别', 'Image text recognition'),
+        new Error(t('未识别到文字', 'No text recognized')),
+      )
+      return
+    }
+    const note = await store.createTemp()
+    loadEditor(await store.updateTemp(note.id, text), 'temp')
+  } catch (error) {
+    showError(t('图片文字识别失败', 'Failed to recognize image text'), error)
+  } finally {
+    ocrLoading.value = false
   }
 }
 
@@ -422,6 +716,43 @@ function toggleTempCheck(id: number) {
   checkedTempIds.value = checkedTempIds.value.includes(id)
     ? checkedTempIds.value.filter((item) => item !== id)
     : [...checkedTempIds.value, id]
+  if (checkedTempIds.value.length === 0) {
+    confirmTempBatchDelete.value = false
+  }
+}
+
+/// 临时便签是否已全选
+const allTempsChecked = computed(
+  () =>
+    tempNotes.value.length > 0 &&
+    checkedTempIds.value.length === tempNotes.value.length,
+)
+
+/// 永久便签是否已全选
+const allPermanentsChecked = computed(
+  () =>
+    permanentNotes.value.length > 0 &&
+    checkedPermanentIds.value.length === permanentNotes.value.length,
+)
+
+/// 全选 / 取消全选临时便签
+function toggleSelectAllTemps() {
+  checkedTempIds.value = allTempsChecked.value
+    ? []
+    : tempNotes.value.map((note) => note.id)
+  if (checkedTempIds.value.length === 0) {
+    confirmTempBatchDelete.value = false
+  }
+}
+
+/// 全选 / 取消全选永久便签
+function toggleSelectAllPermanents() {
+  checkedPermanentIds.value = allPermanentsChecked.value
+    ? []
+    : permanentNotes.value.map((note) => note.id)
+  if (checkedPermanentIds.value.length === 0) {
+    confirmBatchDelete.value = false
+  }
 }
 
 function togglePermanentCheck(id: number) {
@@ -488,6 +819,71 @@ async function deleteCheckedPermanents() {
     const [temp] = store.temp
     if (temp) {
       loadEditor(temp, 'temp')
+    } else {
+      clearSelection()
+    }
+  }
+  errorMessage.value = ''
+}
+
+/// 批量删除临时便签：确认后清空内存，必要时切换当前选中项
+async function deleteCheckedTemps() {
+  const ids = [...checkedTempIds.value]
+  if (ids.length === 0 || batchDeleting.value) {
+    return
+  }
+
+  batchDeleting.value = true
+  confirmTempBatchDelete.value = false
+
+  const selectedWillBeDeleted =
+    kind.value === 'temp' &&
+    selectedId.value !== null &&
+    ids.includes(selectedId.value)
+
+  // 当前编辑项即将被删：取消挂起的保存，避免迟到响应写回
+  if (selectedWillBeDeleted) {
+    if (saveTimer !== -1) {
+      window.clearTimeout(saveTimer)
+      saveTimer = -1
+    }
+    dirty = false
+    saveVersion += 1
+  }
+
+  const index = store.temp.findIndex((note) => note.id === selectedId.value)
+
+  try {
+    await store.removeTemps(ids)
+  } catch (error) {
+    if (selectedWillBeDeleted) {
+      dirty = true
+    }
+    showError(
+      t('批量删除临时便签失败', 'Failed to delete selected temporary notes'),
+      error,
+    )
+    return
+  } finally {
+    batchDeleting.value = false
+  }
+
+  checkedTempIds.value = checkedTempIds.value.filter(
+    (id) => !ids.includes(id),
+  )
+
+  if (!selectedWillBeDeleted) {
+    errorMessage.value = ''
+    return
+  }
+
+  const next = store.temp[Math.min(Math.max(index, 0), store.temp.length - 1)]
+  if (next) {
+    loadEditor(next, 'temp')
+  } else {
+    const [permanent] = store.permanent
+    if (permanent) {
+      loadEditor(permanent, 'permanent')
     } else {
       clearSelection()
     }
@@ -583,6 +979,209 @@ async function exportSelected() {
     showError(t('另存为失败', 'Failed to save as'), error)
   } finally {
     exporting.value = false
+  }
+}
+
+/* ---------- 推入剪贴板 ---------- */
+
+/// 把当前便签正文写入系统剪贴板并加入剪贴板历史
+async function pushToClipboard() {
+  if (pushingClipboard.value || clipboardPushed.value) {
+    return
+  }
+  if (!content.value.trim()) {
+    showError(
+      t('推入剪贴板失败', 'Failed to push to clipboard'),
+      new Error(t('便签内容为空', 'The note is empty')),
+    )
+    return
+  }
+
+  pushingClipboard.value = true
+  try {
+    await pushClipboardText(content.value)
+    errorMessage.value = ''
+    clipboardPushed.value = true
+    clipboardPushedTimer = window.setTimeout(() => {
+      clipboardPushed.value = false
+      clipboardPushedTimer = -1
+    }, 1500)
+    // 跳到剪贴板页并高亮刚推入的条目
+    uiStore.requestClipboardJump()
+  } catch (error) {
+    showError(t('推入剪贴板失败', 'Failed to push to clipboard'), error)
+  } finally {
+    pushingClipboard.value = false
+  }
+}
+
+/* ---------- 停留时间（TTL） ---------- */
+
+/// 到期判断：expiresAt 为空表示不限
+function isExpired(note: TempNote): boolean {
+  return note.expiresAt !== null && note.expiresAt <= nowTick.value
+}
+
+/// 当前选中的临时便签；仅便签页使用
+const selectedTempNote = computed<TempNote | null>(() => {
+  if (kind.value !== 'temp' || selectedId.value === null) {
+    return null
+  }
+  return store.temp.find((note) => note.id === selectedId.value) ?? null
+})
+
+const currentExpired = computed(() => {
+  const note = selectedTempNote.value
+  return (
+    note !== null &&
+    note.expiresAt !== null &&
+    note.expiresAt <= nowTick.value
+  )
+})
+
+/// 取消挂起的 AI 停留时间判断，并清空旧建议
+function cancelTtlSuggestion() {
+  if (ttlSuggestTimer !== -1) {
+    window.clearTimeout(ttlSuggestTimer)
+    ttlSuggestTimer = -1
+  }
+  aiTtlSuggestion.value = null
+  aiTtlNoteId.value = null
+}
+
+/// 设置停留时间；输入为空表示不限
+async function applyTtl() {
+  if (kind.value !== 'temp' || selectedId.value === null) {
+    return
+  }
+  const id = selectedId.value
+  const raw = ttlHoursInput.value.trim()
+  const current = selectedTempNote.value
+  const fallback =
+    current && current.ttlHours !== null ? String(current.ttlHours) : ''
+
+  let hours: number | null = null
+  if (raw !== '') {
+    const parsed = Number(raw)
+    if (
+      !Number.isFinite(parsed) ||
+      !Number.isInteger(parsed) ||
+      parsed < 1 ||
+      parsed > 720
+    ) {
+      showError(
+        t('设置停留时间失败', 'Failed to set keep time'),
+        new Error(
+          t(
+            '请输入 1–720 的整数小时',
+            'Enter a whole number between 1 and 720 hours',
+          ),
+        ),
+      )
+      ttlHoursInput.value = fallback
+      return
+    }
+    hours = parsed
+  }
+
+  try {
+    const saved = await store.setTempTtl(id, hours)
+    if (selectedId.value === id && kind.value === 'temp') {
+      ttlHoursInput.value =
+        saved.ttlHours !== null ? String(saved.ttlHours) : ''
+    }
+    cancelTtlSuggestion()
+    errorMessage.value = ''
+  } catch (error) {
+    ttlHoursInput.value = fallback
+    showError(t('设置停留时间失败', 'Failed to set keep time'), error)
+  }
+}
+
+/// 清空停留时间，恢复为不限
+function clearTtl() {
+  ttlHoursInput.value = ''
+  void applyTtl()
+}
+
+/// 最近一次请求过建议的「便签 + 正文」，避免同一内容重复消耗 Token
+let lastTtlRequestKey = ''
+
+/// 修改停止 3 秒后请 AI 从正文里解析时间，给出停留时长建议
+function scheduleTtlSuggestion() {
+  cancelTtlSuggestion()
+  if (!settingsStore.settings.aiEnabled || !settingsStore.settings.aiTtlEnabled) {
+    return
+  }
+  if (kind.value !== 'temp' || selectedId.value === null) {
+    return
+  }
+  const noteId = selectedId.value
+  const source = content.value
+  if (source.trim().length < 4) {
+    return
+  }
+  // 正文没变过就不再请求；改动后（包括已设置停留时间）重新识别一次
+  const requestKey = `${noteId}\u0000${source}`
+  if (requestKey === lastTtlRequestKey) {
+    return
+  }
+  ttlSuggestTimer = window.setTimeout(() => {
+    ttlSuggestTimer = -1
+    void requestTtlSuggestion(noteId, source, requestKey)
+  }, 3000)
+}
+
+/// 请求 AI 建议；仅在便签未切换、内容未变化且与当前停留时间不同时展示
+async function requestTtlSuggestion(
+  noteId: number,
+  source: string,
+  requestKey: string,
+) {
+  if (ttlSuggesting || kind.value !== 'temp' || selectedId.value !== noteId) {
+    return
+  }
+  ttlSuggesting = true
+  try {
+    const hours = await aiSuggestTtl(source)
+    lastTtlRequestKey = requestKey
+    const note = selectedTempNote.value
+    if (
+      hours !== null &&
+      kind.value === 'temp' &&
+      selectedId.value === noteId &&
+      content.value === source &&
+      note !== null &&
+      note.ttlHours !== hours
+    ) {
+      aiTtlSuggestion.value = hours
+      aiTtlNoteId.value = noteId
+    }
+  } catch (error) {
+    // Token 类辅助功能失败不打扰输入，只记录日志
+    console.warn('[notes] AI 停留时间推荐失败', error)
+  } finally {
+    ttlSuggesting = false
+  }
+}
+
+/// 采用 AI 建议的停留时间
+function applyAiTtl() {
+  if (aiTtlSuggestion.value === null || aiTtlNoteId.value !== selectedId.value) {
+    return
+  }
+  ttlHoursInput.value = String(aiTtlSuggestion.value)
+  void applyTtl()
+}
+
+function dismissAiTtl() {
+  cancelTtlSuggestion()
+}
+
+/// 升华当前选中的临时便签（到期提示用）
+function promoteSelected() {
+  if (kind.value === 'temp' && selectedId.value !== null) {
+    void promoteOne(selectedId.value)
   }
 }
 
@@ -831,6 +1430,14 @@ watch([tempNotes, permanentNotes], () => {
   if (kept.length === 0) {
     confirmBatchDelete.value = false
   }
+  const existingTemp = new Set(store.temp.map((note) => note.id))
+  const keptTemp = checkedTempIds.value.filter((id) => existingTemp.has(id))
+  if (keptTemp.length !== checkedTempIds.value.length) {
+    checkedTempIds.value = keptTemp
+  }
+  if (keptTemp.length === 0) {
+    confirmTempBatchDelete.value = false
+  }
   if (kind.value !== null && !selectedNote.value) {
     ensureSelection()
   }
@@ -842,11 +1449,44 @@ watch(previewHtml, () => {
   }
 })
 
-onMounted(() => {
-  void loadNotes()
+onMounted(async () => {
+  // 每秒刷新时间刻度，让到期便签无需操作也能自动变灰
+  ttlClockTimer = window.setInterval(() => {
+    nowTick.value = Date.now()
+  }, 1_000)
+  await loadNotes()
+  applyPendingFocus()
+
+  // 收取、宏、AI 等后端新增便签时同步列表
+  try {
+    unlistenNoteEvents.push(
+      await listen('temp-notes-updated', () => {
+        void syncExternalNotes()
+      }),
+    )
+    unlistenNoteEvents.push(
+      await listen('notes-updated', () => {
+        void syncExternalNotes()
+      }),
+    )
+  } catch (error) {
+    console.warn('[notes] 订阅便签更新事件失败', error)
+  }
 })
 
+watch(
+  () => uiStore.focusTempId,
+  (id) => {
+    if (id !== null) {
+      applyPendingFocus()
+    }
+  },
+)
+
 onActivated(() => {
+  // 切回便签页时刷新时间刻度，避免到期状态延迟显示
+  nowTick.value = Date.now()
+  applyPendingFocus()
   if (mode.value === 'edit' && selectedId.value !== null) {
     void focusEditor()
   }
@@ -860,6 +1500,20 @@ onUnmounted(() => {
   void flushSave()
   detachPreviewListeners()
   store.setPromotableIds([])
+  disposeContextActions()
+  if (clipboardPushedTimer !== -1) {
+    window.clearTimeout(clipboardPushedTimer)
+    clipboardPushedTimer = -1
+  }
+  cancelTtlSuggestion()
+  if (ttlClockTimer !== -1) {
+    window.clearInterval(ttlClockTimer)
+    ttlClockTimer = -1
+  }
+  for (const unlisten of unlistenNoteEvents) {
+    unlisten()
+  }
+  unlistenNoteEvents.length = 0
 })
 </script>
 
@@ -876,6 +1530,31 @@ onUnmounted(() => {
             <button
               v-if="checkedTempIds.length > 0"
               type="button"
+              class="panel-action"
+              :title="allTempsChecked
+                ? t('取消全选临时便签', 'Clear temporary selection')
+                : t('全选临时便签', 'Select all temporary notes')"
+              @click="toggleSelectAllTemps"
+            >
+              {{ allTempsChecked ? t('取消全选', 'Clear') : t('全选', 'All') }}
+            </button>
+            <button
+              v-if="checkedTempIds.length === 0"
+              type="button"
+              class="panel-action"
+              :disabled="ocrLoading"
+              :title="
+                settingsStore.settings.ocrEnabled
+                  ? t('选择图片，用云端 OCR 识别文字并写入临时便签', 'Pick an image, recognize text with cloud OCR, and add it to a temporary note')
+                  : t('请先在设置中启用 OCR', 'Enable OCR in Settings first')
+              "
+              @click="recognizeImageToNote"
+            >
+              {{ ocrLoading ? t('识别中…', 'OCR…') : t('识图', 'OCR') }}
+            </button>
+            <button
+              v-if="checkedTempIds.length > 0"
+              type="button"
               class="panel-action promote"
               :disabled="promoting"
               @click="promoteChecked"
@@ -883,6 +1562,16 @@ onUnmounted(() => {
               {{ t('升华 {count}', 'Promote {count}', { count: checkedTempIds.length }) }}
             </button>
             <button
+              v-if="checkedTempIds.length > 0"
+              type="button"
+              class="panel-action danger"
+              :disabled="batchDeleting"
+              @click="confirmTempBatchDelete = true"
+            >
+              {{ t('删除 {count}', 'Delete {count}', { count: checkedTempIds.length }) }}
+            </button>
+            <button
+              v-if="checkedTempIds.length === 0"
               type="button"
               class="panel-action"
               @click="createTempAction"
@@ -891,14 +1580,43 @@ onUnmounted(() => {
             </button>
           </div>
         </header>
-        <div class="panel-list">
-          <div
-            v-for="group in tempGroups"
-            :key="group.key"
-            class="note-group"
+        <div
+          v-if="confirmTempBatchDelete"
+          class="panel-confirm"
+        >
+          <span>{{ t('删除所选 {count} 条临时便签？', 'Delete the {count} selected temporary notes?', { count: checkedTempIds.length }) }}</span>
+          <button
+            type="button"
+            class="confirm-btn"
+            @click="deleteCheckedTemps"
           >
+            {{ t('删除', 'Delete') }}
+          </button>
+          <button
+            type="button"
+            class="cancel-btn"
+            @click="confirmTempBatchDelete = false"
+          >
+            {{ t('取消', 'Cancel') }}
+          </button>
+        </div>
+        <div
+          ref="tempListEl"
+          class="panel-list"
+        >
+          <TransitionGroup
+            tag="div"
+            name="note-row"
+            class="note-rows"
+            appear
+          >
+            <template
+              v-for="group in tempGroups"
+              :key="group.key"
+            >
             <div
               v-if="group.key !== '__none__' || tempGroups.length > 1"
+              :key="`header-${group.key}`"
               class="note-group-header"
             >
               <span class="note-group-title">{{ group.label }}</span>
@@ -908,7 +1626,8 @@ onUnmounted(() => {
               v-for="note in group.notes"
               :key="note.id"
               class="note-row"
-              :class="{ active: kind === 'temp' && note.id === selectedId }"
+              :data-note-id="note.id"
+              :class="{ active: kind === 'temp' && note.id === selectedId, expired: isExpired(note) }"
             >
               <input
                 class="note-check"
@@ -937,7 +1656,38 @@ onUnmounted(() => {
                     class="note-tag"
                   >#{{ tag }}</span>
                 </span>
-                <span class="note-item-time">{{ formatUpdatedAt(note.updatedAt) }}</span>
+                <span class="note-item-time">
+                  <span
+                    v-if="isExpired(note)"
+                    class="note-ttl-badge"
+                  >{{ t('已到期', 'Expired') }}</span>
+                  {{ formatUpdatedAt(note.updatedAt) }}
+                </span>
+              </button>
+              <button
+                type="button"
+                class="pin-btn"
+                :class="{ active: note.pinned }"
+                :title="note.pinned
+                  ? t('取消置顶', 'Unpin')
+                  : t('置顶这条临时便签', 'Pin this temporary note')"
+                :aria-label="note.pinned ? t('取消置顶', 'Unpin') : t('置顶', 'Pin')"
+                @click.stop="toggleTempPin(note)"
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  :fill="note.pinned ? 'currentColor' : 'none'"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M9 4h6l-1 6 4 4H6l4-4-1-6z" />
+                  <path d="M12 14v6" />
+                </svg>
               </button>
               <button
                 type="button"
@@ -949,7 +1699,8 @@ onUnmounted(() => {
                 {{ t('升华', 'Promote') }}
               </button>
             </div>
-          </div>
+            </template>
+          </TransitionGroup>
           <p
             v-if="tempNotes.length === 0"
             class="panel-empty"
@@ -966,6 +1717,17 @@ onUnmounted(() => {
             <span class="panel-count">{{ permanentNotes.length }}</span>
           </span>
           <div class="panel-actions">
+            <button
+              v-if="checkedPermanentIds.length > 0"
+              type="button"
+              class="panel-action"
+              :title="allPermanentsChecked
+                ? t('取消全选永久便签', 'Clear permanent selection')
+                : t('全选永久便签', 'Select all permanent notes')"
+              @click="toggleSelectAllPermanents"
+            >
+              {{ allPermanentsChecked ? t('取消全选', 'Clear') : t('全选', 'All') }}
+            </button>
             <button
               v-if="checkedPermanentIds.length > 0"
               type="button"
@@ -997,14 +1759,23 @@ onUnmounted(() => {
             {{ t('取消', 'Cancel') }}
           </button>
         </div>
-        <div class="panel-list">
-          <div
-            v-for="group in permanentGroups"
-            :key="group.key"
-            class="note-group"
+        <div
+          ref="permListEl"
+          class="panel-list"
+        >
+          <TransitionGroup
+            tag="div"
+            name="note-row"
+            class="note-rows"
+            appear
           >
+            <template
+              v-for="group in permanentGroups"
+              :key="group.key"
+            >
             <div
               v-if="group.key !== '__none__' || permanentGroups.length > 1"
+              :key="`header-${group.key}`"
               class="note-group-header"
             >
               <span class="note-group-title">{{ group.label }}</span>
@@ -1014,6 +1785,7 @@ onUnmounted(() => {
               v-for="note in group.notes"
               :key="note.id"
               class="note-row"
+              :data-note-id="note.id"
               :class="{ active: kind === 'permanent' && note.id === selectedId }"
             >
               <input
@@ -1045,8 +1817,34 @@ onUnmounted(() => {
                 </span>
                 <span class="note-item-time">{{ formatUpdatedAt(note.updatedAt) }}</span>
               </button>
+              <button
+                type="button"
+                class="pin-btn"
+                :class="{ active: note.pinned }"
+                :title="note.pinned
+                  ? t('取消置顶', 'Unpin')
+                  : t('置顶这条便签', 'Pin this note')"
+                :aria-label="note.pinned ? t('取消置顶', 'Unpin') : t('置顶', 'Pin')"
+                @click.stop="togglePermanentPin(note)"
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  :fill="note.pinned ? 'currentColor' : 'none'"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M9 4h6l-1 6 4 4H6l4-4-1-6z" />
+                  <path d="M12 14v6" />
+                </svg>
+              </button>
             </div>
-          </div>
+            </template>
+          </TransitionGroup>
           <p
             v-if="permanentNotes.length === 0"
             class="panel-empty"
@@ -1104,6 +1902,7 @@ onUnmounted(() => {
     <div
       v-else
       class="note-editor"
+      :class="{ expired: currentExpired }"
     >
       <header class="editor-header">
         <div class="editor-title-block">
@@ -1130,7 +1929,7 @@ onUnmounted(() => {
             class="category-input"
             type="text"
             maxlength="32"
-            :placeholder="t('分类（可手动填写或使用 AI 整理）', 'Category (enter manually or use AI Organize)')"
+            :placeholder="t('分类', 'Category')"
             :aria-label="t('便签分类', 'Note category')"
             @input="scheduleSave"
           >
@@ -1142,12 +1941,25 @@ onUnmounted(() => {
             :disabled="!aiEnabled || aiLoading"
             :title="
               aiEnabled
-                ? t('让 AI 给出标签、合并与升华建议（确认后才应用）', 'Let AI suggest tags, merges, and promotions (applied after confirmation)')
+                ? t('让 AI 给出标签、合并与升华建议', 'Let AI suggest tags, merges, and promotions')
                 : t('请先在设置中启用 AI', 'Enable AI in Settings first')
             "
             @click="openAiSuggest"
           >
             {{ aiLoading ? t('整理中…', 'Organizing…') : t('AI 整理', 'AI Organize') }}
+          </button>
+          <button
+            type="button"
+            class="tool-btn"
+            :disabled="pushingClipboard || !content.trim()"
+            :title="t('把当前正文写入系统剪贴板并加入剪贴板历史', 'Copy this note into the clipboard and clipboard history')"
+            @click="pushToClipboard"
+          >
+            {{ clipboardPushed
+              ? t('已加入', 'Added')
+              : pushingClipboard
+                ? t('写入中…', 'Sending…')
+                : t('推入剪贴板', 'To clipboard') }}
           </button>
           <button
             type="button"
@@ -1208,6 +2020,86 @@ onUnmounted(() => {
       </header>
 
       <div
+        v-if="kind === 'temp'"
+        class="ttl-bar"
+        :class="{ expired: currentExpired }"
+      >
+        <span class="ttl-caption">{{ t('停留', 'Keep') }}</span>
+        <input
+          v-model="ttlHoursInput"
+          class="ttl-input"
+          type="number"
+          min="1"
+          max="720"
+          step="1"
+          :placeholder="t('不限', '∞')"
+          :aria-label="t('停留小时数', 'Keep hours')"
+          @change="applyTtl"
+          @blur="applyTtl"
+        >
+        <span class="ttl-unit">{{ t('小时', 'h') }}</span>
+        <button
+          v-if="ttlHoursInput"
+          type="button"
+          class="ttl-link"
+          @click="clearTtl"
+        >
+          {{ t('清除', 'Clear') }}
+        </button>
+        <span
+          v-if="aiTtlSuggestion !== null && aiTtlNoteId === selectedId"
+          class="ttl-ai"
+        >
+          {{
+            t('识别到 {hours} 小时', 'Found {hours}h', {
+              hours: aiTtlSuggestion,
+            })
+          }}
+          <button
+            type="button"
+            class="ttl-link"
+            @click="applyAiTtl"
+          >
+            {{ t('采用', 'Use') }}
+          </button>
+          <button
+            type="button"
+            class="ttl-link"
+            @click="dismissAiTtl"
+          >
+            {{ t('忽略', 'Ignore') }}
+          </button>
+        </span>
+        <span
+          v-if="currentExpired"
+          class="ttl-expired"
+        >
+          <span class="ttl-expired-label">{{ t('已到期', 'Expired') }}</span>
+          <button
+            type="button"
+            class="ttl-link"
+            @click="promoteSelected"
+          >
+            {{ t('升华', 'Promote') }}
+          </button>
+          <button
+            type="button"
+            class="ttl-link"
+            @click="exportSelected"
+          >
+            {{ t('另存为', 'Save as') }}
+          </button>
+          <button
+            type="button"
+            class="ttl-link danger"
+            @click="requestDelete"
+          >
+            {{ t('丢弃', 'Discard') }}
+          </button>
+        </span>
+      </div>
+
+      <div
         v-if="confirmDelete"
         class="delete-confirm"
       >
@@ -1248,6 +2140,7 @@ onUnmounted(() => {
         v-if="mode === 'edit'"
         ref="textareaEl"
         class="note-textarea"
+        data-note-editor="true"
         :value="content"
         :placeholder="t('记点什么...', 'Jot something down...')"
         spellcheck="false"
@@ -1261,6 +2154,7 @@ onUnmounted(() => {
       />
     </div>
 
+    <Transition name="ai-dialog">
     <div
       v-if="aiOpen"
       class="ai-overlay"
@@ -1442,6 +2336,7 @@ onUnmounted(() => {
         </footer>
       </div>
     </div>
+    </Transition>
   </section>
 </template>
 
@@ -1489,9 +2384,12 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-secondary);
   font-size: 11.5px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .panel-count {
@@ -1505,6 +2403,7 @@ onUnmounted(() => {
 
 .panel-actions {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 4px;
 }
@@ -1517,6 +2416,7 @@ onUnmounted(() => {
   background: transparent;
   color: var(--text-secondary);
   font-size: 10.5px;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     background-color 0.15s ease,
@@ -1563,6 +2463,7 @@ onUnmounted(() => {
   background: var(--surface);
   color: var(--text-secondary);
   font-size: 10.5px;
+  animation: slide-down-in 0.16s ease both;
 }
 
 .panel-confirm span {
@@ -1590,24 +2491,20 @@ onUnmounted(() => {
   overflow-y: auto;
 }
 
-.note-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.note-group + .note-group {
-  margin-top: 7px;
-}
-
 .note-group-header {
   display: flex;
   align-items: center;
   gap: 5px;
+  margin-top: 7px;
   padding: 2px 4px 1px;
   color: var(--text-muted);
   font-size: 10px;
   letter-spacing: 0.03em;
+}
+
+/* 第一个分组标题不需要额外上间距 */
+.note-rows > .note-group-header:first-child {
+  margin-top: 0;
 }
 
 .note-group-title {
@@ -1632,6 +2529,57 @@ onUnmounted(() => {
   padding: 2px 4px;
   border-radius: 8px;
   transition: background-color 0.15s ease;
+}
+
+/* 便签行的入场、离场与重排（TransitionGroup） */
+.note-row-enter-from {
+  opacity: 0;
+  transform: translateY(3px);
+}
+
+.note-row-enter-active {
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s ease;
+}
+
+/* 删除时脱离文档流，其余行立即平滑补位 */
+.note-row-leave-active {
+  position: absolute;
+  left: 0;
+  right: 0;
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s ease;
+}
+
+.note-row-leave-to {
+  opacity: 0;
+  transform: translateX(-14px);
+}
+
+.note-row-move {
+  transition: transform 0.2s ease;
+}
+
+.note-rows {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .note-row-enter-active,
+  .note-row-leave-active,
+  .note-row-move,
+  .ai-dialog-enter-active,
+  .ai-dialog-leave-active,
+  .ai-dialog-enter-active .ai-card,
+  .ai-dialog-leave-active .ai-card {
+    transition: none;
+  }
 }
 
 .note-row:hover {
@@ -1681,6 +2629,23 @@ onUnmounted(() => {
 .note-item-time {
   color: var(--text-muted);
   font-size: 10px;
+}
+
+.note-row.expired .note-item-title {
+  color: var(--text-secondary);
+}
+
+.note-row.expired .note-item-time {
+  opacity: 0.75;
+}
+
+.note-ttl-badge {
+  margin-right: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--surface-active);
+  color: var(--text-secondary);
+  font-size: 9px;
 }
 
 .note-meta {
@@ -1754,6 +2719,42 @@ onUnmounted(() => {
   color: var(--accent);
 }
 
+/* 置顶按钮：置顶时常亮，未置顶时悬停/选中显示 */
+.pin-btn {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 0.15s ease,
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.note-row:hover .pin-btn,
+.note-row.active .pin-btn,
+.pin-btn.active {
+  opacity: 1;
+}
+
+.pin-btn:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.pin-btn.active {
+  color: var(--accent);
+}
+
 .panel-empty {
   margin: 6px 4px;
   color: var(--text-muted);
@@ -1777,6 +2778,85 @@ onUnmounted(() => {
   gap: 8px;
   padding: 8px 12px 7px;
   border-bottom: 1px solid var(--divider);
+}
+
+/* 临时便签停留时间条 */
+.ttl-bar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 14px;
+  border-bottom: 1px solid var(--divider);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+}
+
+.ttl-bar.expired {
+  background: var(--surface-hover);
+}
+
+.ttl-caption {
+  color: var(--text-muted);
+}
+
+.ttl-input {
+  width: 54px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 10.5px;
+}
+
+.ttl-unit {
+  color: var(--text-muted);
+}
+
+.ttl-link {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.ttl-link:hover {
+  text-decoration: underline;
+}
+
+.ttl-link.danger {
+  color: #c05b5b;
+}
+
+.ttl-ai {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+
+.ttl-expired {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.ttl-expired-label {
+  color: var(--text-muted);
+}
+
+.note-editor.expired .editor-title-input,
+.note-editor.expired .note-textarea,
+.note-editor.expired .markdown-body {
+  color: var(--text-secondary);
 }
 
 .editor-title-block {
@@ -1885,6 +2965,17 @@ onUnmounted(() => {
   font-size: 11px;
 }
 
+.delete-btn {
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    transform 0.12s ease;
+}
+
+.delete-btn:active {
+  transform: scale(0.86);
+}
+
 .delete-btn:hover {
   color: #c05b5b;
 }
@@ -1899,6 +2990,7 @@ onUnmounted(() => {
   background: var(--surface);
   color: var(--text-secondary);
   font-size: 11.5px;
+  animation: slide-down-in 0.16s ease both;
 }
 
 .delete-confirm span {
@@ -1941,6 +3033,7 @@ onUnmounted(() => {
   padding: 5px 8px 5px 12px;
   color: #c46a6a;
   font-size: 11.5px;
+  animation: slide-down-in 0.16s ease both;
 }
 
 .error-text {
@@ -2153,6 +3246,30 @@ onUnmounted(() => {
   background: rgba(12, 12, 20, 0.28);
   backdrop-filter: blur(2px);
   -webkit-backdrop-filter: blur(2px);
+}
+
+/* AI 整理弹窗：进入与关闭都做淡入淡出 + 卡片轻微缩放 */
+.ai-dialog-enter-active,
+.ai-dialog-leave-active {
+  transition: opacity 0.16s ease;
+}
+
+.ai-dialog-enter-from,
+.ai-dialog-leave-to {
+  opacity: 0;
+}
+
+.ai-dialog-enter-active .ai-card,
+.ai-dialog-leave-active .ai-card {
+  transition:
+    opacity 0.18s ease,
+    transform 0.18s ease;
+}
+
+.ai-dialog-enter-from .ai-card,
+.ai-dialog-leave-to .ai-card {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.97);
 }
 
 .ai-card {

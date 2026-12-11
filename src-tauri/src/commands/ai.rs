@@ -1,7 +1,7 @@
 //! AI 自动归类：仅在用户显式触发时访问 OpenAI 兼容端点。
 //! AI 默认关闭，关闭或未配置时不创建 HTTP 客户端，也不发起任何请求。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -24,6 +24,14 @@ const MAX_NOTES_PER_KIND: usize = 50;
 const MAX_CONTENT_CHARS: usize = 600;
 const NOTE_SYSTEM_PROMPT: &str = "你是便签整理助手，只输出 JSON，不要输出解释或 Markdown 代码块。";
 const FILE_SYSTEM_PROMPT: &str = "你是文件整理助手，只输出 JSON，不要输出解释或 Markdown 代码块。";
+const CONTINUE_SYSTEM_PROMPT: &str =
+    "你是中文写作助手，只输出需要追加的新内容，不要解释、不要重复原文、不要使用 Markdown 代码块。";
+const POLISH_SYSTEM_PROMPT: &str =
+    "你是中文写作助手，只输出润色后的完整正文，保持原意与结构，不要解释、不要使用 Markdown 代码块。";
+const TTL_SYSTEM_PROMPT: &str =
+    "你是时间解析助手，只输出 JSON，不要输出解释或 Markdown 代码块。";
+/// 续写 / 润色的正文长度上限，避免提示词过长
+const MAX_REWRITE_CHARS: usize = 6000;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -189,6 +197,44 @@ fn truncate_chars(value: &str, max: usize) -> String {
         result.push(ch);
     }
     result
+}
+
+/// 去掉模型可能包裹的 Markdown 代码块
+fn strip_code_fence(content: &str) -> String {
+    let trimmed = content.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let rest = rest.trim();
+        let rest = rest
+            .strip_prefix("text")
+            .or_else(|| rest.strip_prefix("markdown"))
+            .unwrap_or(rest)
+            .trim();
+        return rest.strip_suffix("```").unwrap_or(rest).trim().to_string();
+    }
+    trimmed.to_string()
+}
+
+/// 校验续写 / 润色的输入正文，返回去空白后的文本
+fn prepare_rewrite_source(content: &str, action: &str) -> Result<String, String> {
+    let source = content.trim();
+    if source.is_empty() {
+        return Err(format!("便签内容为空，无法{action}"));
+    }
+    if source.chars().count() > MAX_REWRITE_CHARS {
+        return Err(format!(
+            "便签内容过长，{action}最多支持 {MAX_REWRITE_CHARS} 个字符"
+        ));
+    }
+    Ok(source.to_string())
+}
+
+/// 统一清理模型回复；空内容视为失败
+fn finish_rewrite(reply: String) -> Result<String, String> {
+    let text = strip_code_fence(&reply);
+    if text.is_empty() {
+        return Err("AI 返回内容为空".to_string());
+    }
+    Ok(text)
 }
 
 fn emit_notes_updated(app: &AppHandle) {
@@ -576,6 +622,44 @@ pub async fn ai_test_connection(state: State<'_, AppState>) -> Result<String, St
     })
 }
 
+/// 收集现有分类与标签，按出现次数降序，供 AI 优先复用
+fn existing_taxonomy(temps: &[TempNote], permanents: &[Note]) -> (Vec<String>, Vec<String>) {
+    fn top(values: HashMap<String, usize>, limit: usize) -> Vec<String> {
+        let mut items: Vec<(String, usize)> = values.into_iter().collect();
+        items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        items
+            .into_iter()
+            .take(limit)
+            .map(|(value, _)| value)
+            .collect()
+    }
+
+    let mut categories: HashMap<String, usize> = HashMap::new();
+    let mut tags: HashMap<String, usize> = HashMap::new();
+    let entries = temps
+        .iter()
+        .map(|note| (note.category.as_str(), note.tags.as_slice()))
+        .chain(
+            permanents
+                .iter()
+                .map(|note| (note.category.as_str(), note.tags.as_slice())),
+        );
+    for (category, note_tags) in entries {
+        let category = category.trim();
+        if !category.is_empty() {
+            *categories.entry(category.to_string()).or_insert(0) += 1;
+        }
+        for tag in note_tags {
+            let tag = tag.trim();
+            if !tag.is_empty() {
+                *tags.entry(tag.to_string()).or_insert(0) += 1;
+            }
+        }
+    }
+
+    (top(categories, 30), top(tags, 60))
+}
+
 #[tauri::command]
 pub async fn ai_suggest_notes(state: State<'_, AppState>) -> Result<NoteSuggestion, String> {
     let config = load_ai_config(&state, true)?;
@@ -589,16 +673,31 @@ pub async fn ai_suggest_notes(state: State<'_, AppState>) -> Result<NoteSuggesti
         });
     }
 
+    let (existing_categories, existing_tags) = existing_taxonomy(&temps, &permanents);
+    let category_hint = if existing_categories.is_empty() {
+        "暂无".to_string()
+    } else {
+        serde_json::to_string(&existing_categories).unwrap_or_default()
+    };
+    let tag_hint = if existing_tags.is_empty() {
+        "暂无".to_string()
+    } else {
+        serde_json::to_string(&existing_tags).unwrap_or_default()
+    };
+
     let payload = notes_payload(&temps, &permanents);
     let prompt = format!(
         "请分析下列便签并返回 JSON：\n{payload}\n\n\
+         现有分类（按用户使用频率排序，必须优先复用）：{category_hint}\n\
+         现有标签（按用户使用频率排序，必须优先复用）：{tag_hint}\n\
          输出格式：\n\
          {{\"tags\":[{{\"kind\":\"temp\",\"id\":-1,\"tags\":[\"标签\"]}}],\
          \"categories\":[{{\"kind\":\"temp\",\"id\":-1,\"category\":\"工作\"}}],\
          \"merges\":[{{\"kind\":\"temp\",\"ids\":[-1,-2],\"reason\":\"原因\",\"mergedContent\":\"合并后的完整内容\"}}],\
          \"promote\":[{{\"id\":-1,\"reason\":\"原因\"}}]}}\n\
-         要求：tags 为每条便签给出 1-3 个简短中文标签，已有标签可保留并补充，不要重复；\
-         categories 为每条便签给出 1 个简短分类（2-6 个汉字，如 工作/学习/生活/灵感/待办），尽量复用已有分类，不要留空；\
+         要求：tags 为每条便签给出 1-3 个简短中文标签；必须优先复用「现有标签」中语义一致的项，只有确实没有合适标签时才创建新标签，不要重复；\
+         categories 为每条便签给出 1 个简短分类（2-6 个汉字）；必须优先从「现有分类」中选择最贴合的一项，只有确实没有合适分类时才创建新分类，不要留空；\
+         分类与标签都要贴合用户既有使用习惯，避免产生同义或碎片化的新分类、新标签；\
          merges 仅在同类型且内容高度相似时给出，每条至少 2 条，mergedContent 保留全部关键信息；\
          promote 只针对临时便签，最多 5 条；除确实无法判断外不要返回空数组。"
     );
@@ -903,6 +1002,9 @@ pub fn ai_apply_merge(
                 content,
                 tags,
                 category,
+                ttl_hours: None,
+                expires_at: None,
+                pinned: false,
                 created_at: now,
                 updated_at: now,
             });
@@ -964,4 +1066,85 @@ pub fn ai_apply_merge(
         }
         _ => Err(format!("未知便签类型：{kind}")),
     }
+}
+
+/// 一键续写：基于现有正文继续补充描述，只返回需要追加的新内容
+#[tauri::command]
+pub async fn ai_continue_note(
+    content: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let source = prepare_rewrite_source(&content, "续写")?;
+    let config = load_ai_config(&state, true)?;
+    let prompt = format!(
+        "请基于下面的便签内容继续补充描述，保持原有语气、要点与 Markdown 结构，\
+         只输出需要追加的新内容，不要重复原文：\n\n{source}"
+    );
+    let reply = chat_completion(&config, CONTINUE_SYSTEM_PROMPT, &prompt).await?;
+    finish_rewrite(reply)
+}
+
+/// AI 优化描述：润色现有正文，使其更通顺、易理解
+#[tauri::command]
+pub async fn ai_polish_note(content: String, state: State<'_, AppState>) -> Result<String, String> {
+    let source = prepare_rewrite_source(&content, "优化")?;
+    let config = load_ai_config(&state, true)?;
+    let prompt = format!(
+        "请优化下面的便签内容，让语句更通顺、更易理解；保持原意、信息量与 Markdown 结构，\
+         只输出优化后的完整正文：\n\n{source}"
+    );
+    let reply = chat_completion(&config, POLISH_SYSTEM_PROMPT, &prompt).await?;
+    finish_rewrite(reply)
+}
+
+/// AI 解析临时便签正文中的时间信息，换算为建议的停留小时数；没写时间时返回 None
+#[tauri::command]
+pub async fn ai_suggest_ttl(
+    content: String,
+    now: String,
+    state: State<'_, AppState>,
+) -> Result<Option<i64>, String> {
+    let source = content.trim();
+    if source.chars().count() < 4 {
+        return Ok(None);
+    }
+
+    let config = load_ai_config(&state, true)?;
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "数据库连接锁不可用".to_string())?;
+        let enabled = read_setting(&conn, "ai_ttl_enabled")
+            .map(|value| value == "true")
+            .unwrap_or(false);
+        if !enabled {
+            return Err("AI 停留时间推荐未开启".to_string());
+        }
+    }
+
+    let now = truncate_chars(now.trim(), 40);
+    let source = truncate_chars(source, 2000);
+    let prompt = format!(
+        "当前时间是 {now}。请从下面的临时便签里找出用户写出的时间信息（如「1小时后」「今晚 8 点」\
+         「明天上午」「下周一」「三天内」），换算成从现在起还有多少小时，用作这条便签的到期时间。规则：\
+         1. 只依据正文中明确出现的时间，不要估算任务本身需要多久；\
+         2. 相对时间按上面给出的当前时间计算；\
+         3. 「改天」「有空再说」「长期保留」这类没有具体时间的说法视为没有时间信息；\
+         4. 正文里出现多个互不相同的时间（如同时提到「1 点」和「3 点」、「明天」和「下周」），\
+         无法确定该用哪个时不要给建议，返回 null；同一个时间点的不同表述（如「明天下午 2 点」）仍算一个时间；\
+         5. 结果四舍五入到整小时，最少 1 小时、最多 720 小时，超出范围视为没有时间信息。\
+         只输出 JSON：{{\"hours\": 1}} 或 {{\"hours\": null}}。\n\n{source}"
+    );
+    let reply = chat_completion(&config, TTL_SYSTEM_PROMPT, &prompt).await?;
+    let value = extract_json(&reply)?;
+    let hours = match value.get("hours") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => value
+            .as_i64()
+            .or_else(|| value.as_f64().map(|number| number.round() as i64))
+            .or_else(|| value.as_str().and_then(|text| text.trim().parse::<i64>().ok())),
+    };
+
+    Ok(hours.map(|value| value.clamp(1, 720)))
 }

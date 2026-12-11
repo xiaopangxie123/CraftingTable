@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::commands::habit::record_habit_event;
@@ -15,7 +16,8 @@ const MAX_UNDO: usize = 20;
 /// 单次拖入最多导入的文件数；不限制中转站累计数量
 const MAX_FILES: usize = 10;
 
-const SELECT_COLUMNS: &str = "id, name, original_path, stored_path, size, is_dir, created_at";
+const SELECT_COLUMNS: &str =
+    "id, name, original_path, stored_path, size, is_dir, child_count, created_at, source_mtime";
 
 /// 当前 Unix 毫秒时间戳；系统时钟异常时退回 0
 fn now_millis() -> i64 {
@@ -23,6 +25,13 @@ fn now_millis() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as i64)
         .unwrap_or_default()
+}
+
+/// 文件修改时间转 Unix 毫秒；读取失败时返回 None
+fn mtime_millis(meta: &fs::Metadata) -> Option<i64> {
+    let modified = meta.modified().ok()?;
+    let elapsed = modified.duration_since(UNIX_EPOCH).ok()?;
+    Some(elapsed.as_millis() as i64)
 }
 
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileRecord> {
@@ -33,7 +42,9 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileRecord> {
         stored_path: row.get(3)?,
         size: row.get(4)?,
         is_dir: row.get(5)?,
-        created_at: row.get(6)?,
+        child_count: row.get(6)?,
+        created_at: row.get(7)?,
+        source_mtime: row.get(8)?,
     })
 }
 
@@ -45,6 +56,7 @@ fn to_temp_file(record: &FileRecord) -> TempFile {
         stored_path: record.stored_path.clone(),
         size: record.size,
         is_dir: record.is_dir,
+        child_count: record.child_count,
         created_at: record.created_at,
     }
 }
@@ -76,6 +88,26 @@ fn path_size(path: &Path) -> u64 {
     entries
         .flatten()
         .map(|entry| path_size(&entry.path()))
+        .sum()
+}
+
+/// 递归统计文件夹内的文件数量；普通文件计 1，读取失败的条目按 0 计
+fn path_file_count(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return 1;
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| path_file_count(&entry.path()))
         .sum()
 }
 
@@ -240,8 +272,136 @@ pub fn open_file(id: i64, state: State<AppState>) -> Result<(), String> {
 
     tauri_plugin_opener::open_path(path, None::<&str>)
         .map_err(|err| format!("打开文件失败：{err}"))?;
+    // 用户已看到最新内容，刷新基线以清除「已更新」标记
+    if let Ok(conn) = state.db.lock() {
+        refresh_source_mtime(&conn, id, path);
+    }
     record_habit_event(state.inner(), "files", "open", "");
     Ok(())
+}
+
+/// 用户已经获取最新内容（打开 / 拖出）后刷新基线，清除「已更新」标记
+fn refresh_source_mtime(conn: &Connection, id: i64, path: &Path) {
+    let Ok(meta) = fs::metadata(path) else {
+        return;
+    };
+    let Some(mtime) = mtime_millis(&meta) else {
+        return;
+    };
+    if let Err(err) = conn.execute(
+        "UPDATE files SET source_mtime = ?1 WHERE id = ?2",
+        params![mtime, id],
+    ) {
+        log::warn!("更新源文件修改时间失败（id: {id}）：{err}");
+    }
+}
+
+/// 源文件状态：ok 正常 / updated 已被外部修改 / missing 已丢失
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSourceState {
+    pub id: i64,
+    pub status: &'static str,
+    /// 文件夹最新的内部文件数量；普通文件为 0
+    pub child_count: i64,
+}
+
+/// 轮询源文件状态：普通文件对比修改时间，文件夹刷新内部文件数量
+#[tauri::command]
+pub async fn check_file_sources(
+    state: State<'_, AppState>,
+) -> Result<Vec<FileSourceState>, String> {
+    let records = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "数据库连接锁不可用".to_string())?;
+        let mut stmt = conn
+            .prepare(&format!("SELECT {SELECT_COLUMNS} FROM files"))
+            .map_err(|err| format!("读取文件列表失败：{err}"))?;
+        let rows = stmt
+            .query_map([], row_to_record)
+            .map_err(|err| format!("读取文件列表失败：{err}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| format!("读取文件列表失败：{err}"))?;
+        rows
+    };
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let (states, child_updates, mtime_updates) = tauri::async_runtime::spawn_blocking(move || {
+        let mut states = Vec::with_capacity(records.len());
+        let mut child_updates = Vec::new();
+        let mut mtime_updates = Vec::new();
+        for record in records {
+            let path = Path::new(&record.stored_path);
+            let Ok(meta) = fs::symlink_metadata(path) else {
+                states.push(FileSourceState {
+                    id: record.id,
+                    status: "missing",
+                    child_count: record.child_count,
+                });
+                continue;
+            };
+            if record.is_dir {
+                // 文件夹丢失时保留上次数量，避免临时断开外接盘后显示 0
+                let count = i64::try_from(path_file_count(path)).unwrap_or(i64::MAX);
+                if count != record.child_count {
+                    child_updates.push((record.id, count));
+                }
+                states.push(FileSourceState {
+                    id: record.id,
+                    status: "ok",
+                    child_count: count,
+                });
+                continue;
+            }
+            let current = mtime_millis(&meta).unwrap_or_default();
+            let status = if record.source_mtime == 0 {
+                // 老数据没有基线，静默补记，避免升级后全部显示「已更新」
+                mtime_updates.push((record.id, current));
+                "ok"
+            } else if current != record.source_mtime {
+                "updated"
+            } else {
+                "ok"
+            };
+            states.push(FileSourceState {
+                id: record.id,
+                status,
+                child_count: 0,
+            });
+        }
+        (states, child_updates, mtime_updates)
+    })
+    .await
+    .map_err(|err| format!("检查源文件失败：{err}"))?;
+
+    if !child_updates.is_empty() || !mtime_updates.is_empty() {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "数据库连接锁不可用".to_string())?;
+        for (id, count) in child_updates {
+            if let Err(err) = conn.execute(
+                "UPDATE files SET child_count = ?1 WHERE id = ?2",
+                params![count, id],
+            ) {
+                log::warn!("刷新文件夹数量失败（id: {id}）：{err}");
+            }
+        }
+        for (id, mtime) in mtime_updates {
+            if let Err(err) = conn.execute(
+                "UPDATE files SET source_mtime = ?1 WHERE id = ?2",
+                params![mtime, id],
+            ) {
+                log::warn!("补记源文件修改时间失败（id: {id}）：{err}");
+            }
+        }
+    }
+
+    Ok(states)
 }
 
 /// 单次导入上限，供前端提示使用
@@ -279,11 +439,11 @@ pub fn import_paths(
     for raw in accepted {
         let source = PathBuf::from(raw);
         // 拖入的路径可能在读取前已被移动或删除
-        if !source.exists() {
+        let Ok(meta) = fs::metadata(&source) else {
             log::warn!("导入跳过不存在的路径：{}", source.display());
             failures += 1;
             continue;
-        }
+        };
         let Some(name) = source.file_name().map(|n| n.to_string_lossy().into_owned()) else {
             log::warn!("导入跳过无法取名的路径：{}", source.display());
             failures += 1;
@@ -292,8 +452,28 @@ pub fn import_paths(
 
         // 只记录索引，不复制文件；stored_path 与 source 指向同一路径
         let size = i64::try_from(path_size(&source)).unwrap_or(i64::MAX);
-        let is_dir = source.is_dir();
-        indexed.push((name, raw.clone(), raw.clone(), size, is_dir, now_millis()));
+        let is_dir = meta.is_dir();
+        let child_count = if is_dir {
+            i64::try_from(path_file_count(&source)).unwrap_or(i64::MAX)
+        } else {
+            0
+        };
+        // 文件夹不检测单个文件变动，只有普通文件记录修改时间
+        let source_mtime = if is_dir {
+            0
+        } else {
+            mtime_millis(&meta).unwrap_or_default()
+        };
+        indexed.push((
+            name,
+            raw.clone(),
+            raw.clone(),
+            size,
+            is_dir,
+            child_count,
+            now_millis(),
+            source_mtime,
+        ));
     }
 
     let mut imported = Vec::with_capacity(indexed.len());
@@ -303,11 +483,23 @@ pub fn import_paths(
             .lock()
             .map_err(|_| "数据库连接锁不可用".to_string())?;
 
-        for (name, original_path, stored_path, size, is_dir, created_at) in indexed {
+        for (name, original_path, stored_path, size, is_dir, child_count, created_at, source_mtime) in
+            indexed
+        {
             let inserted = conn.execute(
-                "INSERT INTO files (name, original_path, stored_path, size, is_dir, created_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![name, original_path, stored_path, size, is_dir, created_at],
+                "INSERT INTO files \
+                 (name, original_path, stored_path, size, is_dir, child_count, created_at, source_mtime) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    name,
+                    original_path,
+                    stored_path,
+                    size,
+                    is_dir,
+                    child_count,
+                    created_at,
+                    source_mtime
+                ],
             );
             match inserted {
                 Ok(_) => {
@@ -319,6 +511,7 @@ pub fn import_paths(
                         stored_path,
                         size,
                         is_dir,
+                        child_count,
                         created_at,
                     });
                 }
@@ -596,8 +789,8 @@ pub fn undo_last(app: AppHandle, state: State<AppState>) -> Result<String, Strin
             let record = &entry.record;
             if let Err(err) = conn.execute(
                 "INSERT OR REPLACE INTO files \
-                 (id, name, original_path, stored_path, size, is_dir, created_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (id, name, original_path, stored_path, size, is_dir, child_count, created_at, source_mtime) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     record.id,
                     record.name,
@@ -605,7 +798,9 @@ pub fn undo_last(app: AppHandle, state: State<AppState>) -> Result<String, Strin
                     record.stored_path,
                     record.size,
                     record.is_dir,
-                    record.created_at
+                    record.child_count,
+                    record.created_at,
+                    record.source_mtime
                 ],
             ) {
                 log::error!("恢复文件记录 {} 失败：{err}", record.id);
@@ -706,6 +901,119 @@ pub fn finish_cut(
 
     emit_files_updated(&app);
     Ok(())
+}
+
+/// 定位随应用分发的 7z.dll；开发态回退到源码目录
+fn resolve_7z_dll(app: &AppHandle) -> Result<PathBuf, String> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("7z.dll"));
+            candidates.push(dir.join("resources").join("7z.dll"));
+        }
+    }
+    if let Ok(resource) = app.path().resource_dir() {
+        candidates.push(resource.join("7z.dll"));
+        candidates.push(resource.join("resources").join("7z.dll"));
+    }
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("7z.dll"),
+    );
+
+    candidates
+        .into_iter()
+        .find(|path| path.is_file())
+        .ok_or_else(|| "未找到 7z.dll，无法打包文件夹".to_string())
+}
+
+/// 压缩包文件名中的非法字符替换为下划线
+fn sanitize_file_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|ch| match ch {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => ch,
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "folder".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// 清理上一次拖出留下的压缩包；被占用的文件忽略
+fn cleanup_archives(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        remove_quiet(&entry.path());
+    }
+}
+
+/// 准备拖出的路径：普通文件返回源文件；文件夹按设置打包 zip 或返回原路径
+#[tauri::command]
+pub async fn prepare_drag_path(
+    id: i64,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let (record, folder_drag_mode) = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "数据库连接锁不可用".to_string())?;
+        let record =
+            fetch_record(&conn, id)?.ok_or_else(|| format!("文件记录不存在（id: {id}）"))?;
+        let mode = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'folder_drag_mode'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "zip".to_string());
+        (record, mode)
+    };
+
+    if !record.is_dir {
+        // 单文件拖出后视为已同步最新内容，刷新基线清除「已更新」标记
+        if let Ok(conn) = state.db.lock() {
+            refresh_source_mtime(&conn, id, Path::new(&record.stored_path));
+        }
+        return Ok(record.stored_path);
+    }
+    if folder_drag_mode != "zip" {
+        return Ok(record.stored_path);
+    }
+
+    let source = PathBuf::from(&record.stored_path);
+    if !source.is_dir() {
+        return Err(format!("文件夹已不存在：{}", source.display()));
+    }
+    let dll = resolve_7z_dll(&app)?;
+    let cache_dir = state.storage.root.join("drag-zip");
+    fs::create_dir_all(&cache_dir)
+        .map_err(|err| format!("创建压缩包缓存目录失败：{err}"))?;
+    // 拖动期间缓存目录里只保留当前压缩包，文件名直接用文件夹名，不加时间戳
+    let target = cache_dir.join(format!("{}.zip", sanitize_file_name(&record.name)));
+
+    let cache_for_task = cache_dir.clone();
+    let target_for_task = target.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        cleanup_archives(&cache_for_task);
+        crate::services::sevenzip::create_zip(&dll, &source, &target_for_task)
+    })
+    .await
+    .map_err(|err| format!("打包任务执行失败：{err}"))??;
+
+    Ok(target.to_string_lossy().into_owned())
 }
 
 #[tauri::command]

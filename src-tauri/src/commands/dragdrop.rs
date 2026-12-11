@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use windows::core::{implement, BOOL, Ref};
 use windows::Win32::Foundation::{HWND, LPARAM, POINTL};
 use windows::Win32::System::Com::{IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
@@ -21,7 +21,7 @@ use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::EnumChildWindows;
 
-use super::window::MAIN_LABEL;
+use super::window::{handle_drag_drop, handle_drag_enter, handle_drag_leave, MAIN_LABEL};
 
 /// 在主线程重新安装投放目标；可在任意线程调用。
 pub fn install(app: AppHandle) {
@@ -103,6 +103,8 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
         }
         self.entered.set(true);
         log::info!("原生拖入文件：{} 个", paths.len());
+        // wry 的投放目标可能已被本目标覆盖，这里同步进入拖拽态，避免漏掉 Enter
+        handle_drag_enter(&self.app);
         unsafe {
             *effect = DROPEFFECT_COPY;
         }
@@ -128,6 +130,8 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
 
     fn DragLeave(&self) -> windows::core::Result<()> {
         self.entered.set(false);
+        // 无论是否由本目标接收，离开都撤销拖拽态，避免窗口卡在待拖入状态
+        handle_drag_leave(&self.app);
         Ok(())
     }
 
@@ -138,9 +142,7 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
         _point: &POINTL,
         _effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        if !self.entered.replace(false) {
-            return Ok(());
-        }
+        let entered = self.entered.replace(false);
         let mut paths = Vec::new();
         let source = unsafe { collect_paths(data, &mut paths) };
         if let Some(hdrop) = source {
@@ -149,14 +151,11 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
             }
         }
         log::info!("原生放下文件：{:?}", paths);
-        if !paths.is_empty() {
-            let files: Vec<String> = paths
-                .iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect();
-            if let Err(err) = self.app.emit("files-dropped", files) {
-                log::warn!("发送 files-dropped 事件失败：{err}");
-            }
+        // 即使不是本目标接收，也要清理拖拽态；只有进入过才导入文件
+        if entered {
+            handle_drag_drop(&self.app, &paths);
+        } else {
+            handle_drag_drop(&self.app, &[]);
         }
         Ok(())
     }

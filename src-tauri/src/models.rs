@@ -9,6 +9,8 @@ pub struct Note {
     pub content: String,
     pub tags: Vec<String>,
     pub category: String,
+    /// 是否置顶；置顶便签排在列表最前
+    pub pinned: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -22,6 +24,12 @@ pub struct TempNote {
     pub content: String,
     pub tags: Vec<String>,
     pub category: String,
+    /// 预计停留小时数；None 表示不限
+    pub ttl_hours: Option<i64>,
+    /// 到期时间（Unix 毫秒）；None 表示不限
+    pub expires_at: Option<i64>,
+    /// 是否置顶；置顶便签排在列表最前
+    pub pinned: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -36,6 +44,8 @@ pub struct TempFile {
     pub stored_path: String,
     pub size: i64,
     pub is_dir: bool,
+    /// 文件夹内部的文件数量（递归）；普通文件为 0
+    pub child_count: i64,
     pub created_at: i64,
 }
 
@@ -66,6 +76,14 @@ pub struct Settings {
     pub ai_endpoint: String,
     pub ai_model: String,
     pub ai_api_key: String,
+    /// AI 判断临时便签停留时间（手动开启，会产生额外 Token 消耗）
+    pub ai_ttl_enabled: bool,
+    /// 云端 OCR 开关
+    pub ocr_enabled: bool,
+    /// OCR 视觉模型接口地址（OpenAI 兼容）
+    pub ocr_endpoint: String,
+    pub ocr_model: String,
+    pub ocr_api_key: String,
     pub share_port: i64,
     pub share_ttl_minutes: i64,
     pub share_tunnel_enabled: bool,
@@ -74,6 +92,8 @@ pub struct Settings {
     pub share_one_time: bool,
     /// 分享是否永久有效（忽略有效期分钟数）
     pub share_permanent: bool,
+    /// 收取：允许同局域网设备通过浏览器发送备忘文本
+    pub receive_enabled: bool,
     /// 边缘感应宽度（逻辑像素）
     pub edge_sense_width: i64,
     /// 边缘触发延迟（毫秒）
@@ -88,6 +108,10 @@ pub struct Settings {
     pub habit_hint_enabled: bool,
     /// 启动时自动检查更新，默认开启
     pub update_check_enabled: bool,
+    /// 自定义功能视图：list（列表）/ grid（大图标）
+    pub actions_view_mode: String,
+    /// 文件夹拖出方式：zip（打包压缩包）/ structure（按原结构拖出）
+    pub folder_drag_mode: String,
 }
 
 /// 本地习惯摘要，统计近 30 天的功能、时段与导出目录偏好
@@ -114,12 +138,18 @@ impl Default for Settings {
             ai_endpoint: String::new(),
             ai_model: String::new(),
             ai_api_key: String::new(),
+            ai_ttl_enabled: false,
+            ocr_enabled: false,
+            ocr_endpoint: String::new(),
+            ocr_model: String::new(),
+            ocr_api_key: String::new(),
             share_port: 8787,
             share_ttl_minutes: 30,
             share_tunnel_enabled: false,
             share_tunnel_url: String::new(),
             share_one_time: true,
             share_permanent: false,
+            receive_enabled: false,
             edge_sense_width: 8,
             edge_trigger_delay_ms: 150,
             edge_zone_offset_percent: 0,
@@ -127,6 +157,8 @@ impl Default for Settings {
             habit_stats_enabled: false,
             habit_hint_enabled: true,
             update_check_enabled: true,
+            actions_view_mode: "list".to_string(),
+            folder_drag_mode: "zip".to_string(),
         }
     }
 }

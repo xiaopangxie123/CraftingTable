@@ -5,6 +5,7 @@ import { listen } from '@tauri-apps/api/event'
 import { startDrag } from '@crabnebula/tauri-plugin-drag'
 import {
   aiGroupFiles,
+  checkFileSources,
   clearFiles,
   deleteFile,
   deleteFiles,
@@ -15,6 +16,7 @@ import {
   listFiles,
   openFile,
   prepareCut,
+  prepareDragPath,
   startShare,
   stopShare,
   stopShareFile,
@@ -70,6 +72,8 @@ const shareRefreshing = ref(false)
 const shareError = ref('')
 const copiedShareUrl = ref('')
 let copiedTimer: number | null = null
+/// 源文件状态轮询定时器
+let sourceTimer: number | null = null
 /// 单文件分享的有效期选择
 const shareDurationOpen = ref(false)
 const shareDurationFile = ref<TempFile | null>(null)
@@ -193,8 +197,7 @@ async function loadFiles() {
   try {
     files.value = await listFiles()
     // 文件集合变化后旧分组可能失效，回到普通列表
-    aiGrouping.value = null
-    // 列表变化后清理已不存在的勾选项
+    aiGrouping.value = null    // 列表变化后清理已不存在的勾选项
     const existing = new Set(files.value.map((file) => file.id))
     const kept = checkedIds.value.filter((id) => existing.has(id))
     if (kept.length !== checkedIds.value.length) {
@@ -203,6 +206,8 @@ async function loadFiles() {
     if (checkedIds.value.length === 0) {
       confirmBatchDelete.value = false
     }
+    // 刚加载完先查一次状态，避免首帧误显示为正常
+    void refreshSourceStates()
   } catch (error) {
     showError(t('加载文件列表失败', 'Failed to load files'), error)
   }
@@ -222,6 +227,50 @@ async function loadDragIcon() {
   } catch (error) {
     console.warn('[files] 获取拖拽图标失败', error)
   }
+}
+
+/// 轮询源文件状态：单文件标记外部修改 / 丢失，文件夹刷新内部文件数量
+async function refreshSourceStates() {
+  if (document.hidden || files.value.length === 0) {
+    return
+  }
+  try {
+    const states = await checkFileSources()
+    if (states.length === 0) {
+      return
+    }
+    const byId = new Map(states.map((state) => [state.id, state]))
+    for (const file of files.value) {
+      const state = byId.get(file.id)
+      if (!state) {
+        continue
+      }
+      file.sourceStatus = state.status
+      if (file.isDir) {
+        file.childCount = state.childCount
+      }
+    }
+  } catch (error) {
+    console.warn('[files] 检查源文件状态失败', error)
+  }
+}
+
+/// 源文件状态文案，用于状态点的悬停提示
+function sourceStatusLabel(
+  status: TempFile['sourceStatus'],
+  isDir: boolean,
+): string {
+  if (status === 'updated') {
+    return t('源文件已被外部修改', 'Source changed on disk')
+  }
+  if (status === 'missing') {
+    return isDir
+      ? t('源文件夹已丢失', 'Source folder is missing')
+      : t('源文件已丢失', 'Source file is missing')
+  }
+  return isDir
+    ? t('源文件夹正常', 'Source folder is intact')
+    : t('源文件正常', 'Source file is intact')
 }
 
 function requestClear() {
@@ -605,15 +654,20 @@ async function beginDrag(id: number, shift: boolean) {
 
   dragging.value = true
   try {
+    // 文件夹在 zip 模式下拖出的是压缩包，不能走剪切（源文件夹不能被系统移走）
+    const archiveMode =
+      file.isDir && settingsStore.settings.folderDragMode === 'zip'
+    const cut = shift && !archiveMode
     // Shift 走剪切：先备份原文件，拖放成功后再删除
-    if (shift) {
+    if (cut) {
       await prepareCut(id)
     }
+    const dragPath = await prepareDragPath(id)
     await startDrag(
       {
-        item: [file.storedPath],
+        item: [dragPath],
         icon: iconPath.value,
-        mode: shift ? 'move' : 'copy',
+        mode: cut ? 'move' : 'copy',
       },
       (event) => {
         onDragFinished(id, event.result === 'Dropped')
@@ -667,6 +721,10 @@ onMounted(async () => {
   unlistenShareUpdated = await listen('share-updated', () => {
     void refreshShareStatus()
   })
+
+  sourceTimer = window.setInterval(() => {
+    void refreshSourceStates()
+  }, 3000)
 })
 
 onUnmounted(() => {
@@ -680,6 +738,10 @@ onUnmounted(() => {
   if (copiedTimer !== null) {
     window.clearTimeout(copiedTimer)
     copiedTimer = null
+  }
+  if (sourceTimer !== null) {
+    window.clearInterval(sourceTimer)
+    sourceTimer = null
   }
   dragStart = null
 })
@@ -705,8 +767,8 @@ onUnmounted(() => {
           :class="{ active: shareInfo && sharedFileCount > 0 }"
           :disabled="busy"
           :title="t(
-            '通过局域网分享选中的文件（下载次数与有效期可在设置中配置）',
-            'Share selected files over LAN (download limit and validity are configurable in settings)',
+            '通过链接分享选中的文件（公网地址、下载次数与有效期可在设置中配置）',
+            'Share selected files via link (public address, download limit and validity are configurable in settings)',
           )"
           @click="openShare"
         >
@@ -863,15 +925,27 @@ onUnmounted(() => {
           </svg>
         </span>
         <span class="file-meta">
-          <span class="file-name">{{ file.name }}</span>
+          <span class="file-name">
+            <span
+              class="file-status-dot"
+              :class="`is-${file.sourceStatus || 'ok'}`"
+              :title="sourceStatusLabel(file.sourceStatus, file.isDir)"
+              aria-hidden="true"
+            />
+            {{ file.name }}
+          </span>
           <span class="file-sub">
-            {{ file.isDir ? t('文件夹', 'Folder') : t('文件', 'File') }} · {{ formatSize(file.size) }}
+            <template v-if="file.isDir">
+              {{ t('文件夹 · {count} 个文件', 'Folder · {count} files', { count: file.childCount }) }}
+            </template>
+            <template v-else>{{ t('文件', 'File') }}</template>
+            · {{ formatSize(file.size) }}
           </span>
         </span>
         <span
           v-if="isFileSharing(file)"
           class="file-sharing"
-          :title="t('正在通过局域网分享', 'Sharing over LAN')"
+          :title="t('正在分享文件', 'Sharing file')"
         >{{ t('分享中', 'Sharing') }}</span>
         <span class="file-time">{{ formatCreatedAt(file.createdAt) }}</span>
         <button
@@ -963,7 +1037,7 @@ onUnmounted(() => {
         <path d="M7 10l5 5 5-5" />
         <path d="M4 19h16" />
       </svg>
-      <p>{{ t('把文件拖进窗口，或从桌面拖到右边缘 · 单次最多 {count} 个', 'Drag files into the window, or to the right edge from the desktop · Up to {count} per import', { count: maxFiles }) }}</p>
+      <p>{{ t('把文件或文件夹拖进窗口，或从桌面拖到右边缘 · 单次最多 {count} 个', 'Drag files or folders into the window, or to the right edge from the desktop · Up to {count} per import', { count: maxFiles }) }}</p>
     </div>
 
     <div
@@ -1120,10 +1194,10 @@ onUnmounted(() => {
         class="share-card"
         role="dialog"
         aria-modal="true"
-        :aria-label="t('局域网分享', 'LAN sharing')"
+        :aria-label="t('文件分享', 'File sharing')"
       >
         <p class="clear-title">
-          {{ t('局域网分享', 'LAN sharing') }}
+          {{ t('文件分享', 'File sharing') }}
         </p>
 
         <p
@@ -1193,8 +1267,8 @@ onUnmounted(() => {
           </p>
           <p class="clear-hint">
             {{ t(
-              '{mode}；文件只在本机与局域网内传输。',
-              '{mode}; files are transferred only between this device and your LAN.',
+              '{mode}；文件由本机直接提供下载。',
+              '{mode}; files are served directly from this device.',
               {
                 mode: shareInfo.oneTime
                   ? t('每个链接仅能下载一次', 'each link can be downloaded once')
@@ -1409,6 +1483,7 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--divider);
   color: #c46a6a;
   font-size: 11.5px;
+  animation: slide-down-in 0.16s ease both;
 }
 
 .error-text {
@@ -1458,6 +1533,7 @@ onUnmounted(() => {
   border-radius: 8px;
   cursor: grab;
   transition: background-color 0.15s ease;
+  animation: fade-row-in 0.16s ease both;
 }
 
 .file-row:hover {
@@ -1518,6 +1594,25 @@ onUnmounted(() => {
   font-size: 12.5px;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* 源文件状态点：绿正常 / 黄已更新 / 红已丢失 */
+.file-status-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  vertical-align: middle;
+  background: #4c9e6a;
+}
+
+.file-status-dot.is-updated {
+  background: #c99a3b;
+}
+
+.file-status-dot.is-missing {
+  background: #c05b5b;
 }
 
 .file-sub {
@@ -1654,6 +1749,7 @@ onUnmounted(() => {
   background: rgba(12, 12, 20, 0.24);
   backdrop-filter: blur(2px);
   -webkit-backdrop-filter: blur(2px);
+  animation: overlay-fade-in 0.16s ease both;
 }
 
 .clear-card {
@@ -1664,6 +1760,7 @@ onUnmounted(() => {
   border-radius: 12px;
   background: var(--panel-bg);
   box-shadow: var(--shadow);
+  animation: dialog-pop-in 0.18s ease both;
 }
 
 .clear-title {
@@ -1697,6 +1794,7 @@ onUnmounted(() => {
   border-radius: 12px;
   background: var(--panel-bg);
   box-shadow: var(--shadow);
+  animation: dialog-pop-in 0.18s ease both;
 }
 
 .share-url {

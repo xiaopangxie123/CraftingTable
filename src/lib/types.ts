@@ -32,6 +32,8 @@ export interface Note {
   content: string
   tags: string[]
   category: string
+  /// 是否置顶；置顶便签排在列表最前
+  pinned: boolean
   createdAt: number
   updatedAt: number
 }
@@ -43,6 +45,12 @@ export interface TempNote {
   content: string
   tags: string[]
   category: string
+  /// 预计停留小时数；null 表示不限
+  ttlHours: number | null
+  /// 到期时间（毫秒时间戳）；null 表示不限
+  expiresAt: number | null
+  /// 是否置顶；置顶便签排在列表最前
+  pinned: boolean
   createdAt: number
   updatedAt: number
 }
@@ -55,7 +63,22 @@ export interface TempFile {
   storedPath: string
   size: number
   isDir: boolean
+  /// 文件夹内部的文件数量（递归）；普通文件为 0
+  childCount: number
   createdAt: number
+  /// 源文件状态，由 3 秒轮询写入；仅前端使用
+  sourceStatus?: FileSourceStatus
+}
+
+/// 源文件状态：ok 正常 / updated 已被外部修改 / missing 已丢失
+export type FileSourceStatus = 'ok' | 'updated' | 'missing'
+
+/// 与后端 FileSourceState 结构一致
+export interface FileSourceState {
+  id: number
+  status: FileSourceStatus
+  /// 文件夹最新的内部文件数量；普通文件为 0
+  childCount: number
 }
 
 /// 与后端 ClipItem 结构一致（Rust 侧 serde camelCase）
@@ -179,6 +202,13 @@ export interface ShareInfo {
   files: ShareFileLink[]
 }
 
+/// 收取服务状态
+export interface ReceiveInfo {
+  active: boolean
+  url: string
+  port: number
+}
+
 /// 与后端 Settings 结构一致（Rust 侧 serde camelCase）
 export interface Settings {
   globalShortcut: string
@@ -195,12 +225,22 @@ export interface Settings {
   aiEndpoint: string
   aiModel: string
   aiApiKey: string
+  /// AI 判断临时便签停留时间（手动开启，消耗 Token）
+  aiTtlEnabled: boolean
+  /// 云端 OCR 开关
+  ocrEnabled: boolean
+  /// OCR 视觉模型接口地址（OpenAI 兼容）
+  ocrEndpoint: string
+  ocrModel: string
+  ocrApiKey: string
   sharePort: number
   shareTtlMinutes: number
   shareTunnelEnabled: boolean
   shareTunnelUrl: string
   shareOneTime: boolean
   sharePermanent: boolean
+  /// 收取：允许同局域网设备通过浏览器发送备忘文本
+  receiveEnabled: boolean
   /// P2 预留：边缘感应宽度
   edgeSenseWidth: number
   /// P2 预留：边缘触发时序
@@ -215,6 +255,10 @@ export interface Settings {
   habitHintEnabled: boolean
   /// 启动时自动检查更新，默认开启
   updateCheckEnabled: boolean
+  /// 自定义功能视图：列表 / 大图标
+  actionsViewMode: 'list' | 'grid'
+  /// 文件夹拖出方式：zip（打包成压缩包）/ structure（按原结构拖出）
+  folderDragMode: 'zip' | 'structure'
 }
 
 /// 发现的新版本信息

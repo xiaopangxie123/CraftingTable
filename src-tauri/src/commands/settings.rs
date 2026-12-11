@@ -174,6 +174,11 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
     let ai_endpoint = read_text_setting(&conn, "ai_endpoint", &defaults.ai_endpoint, 512)?;
     let ai_model = read_text_setting(&conn, "ai_model", &defaults.ai_model, 128)?;
     let ai_api_key = read_text_setting(&conn, "ai_api_key", &defaults.ai_api_key, 512)?;
+    let ai_ttl_enabled = read_bool_setting(&conn, "ai_ttl_enabled", defaults.ai_ttl_enabled)?;
+    let ocr_enabled = read_bool_setting(&conn, "ocr_enabled", defaults.ocr_enabled)?;
+    let ocr_endpoint = read_text_setting(&conn, "ocr_endpoint", &defaults.ocr_endpoint, 512)?;
+    let ocr_model = read_text_setting(&conn, "ocr_model", &defaults.ocr_model, 128)?;
+    let ocr_api_key = read_text_setting(&conn, "ocr_api_key", &defaults.ocr_api_key, 512)?;
     let share_port = read_int_setting(&conn, "share_port", defaults.share_port, 1024, 65535)?;
     let share_ttl_minutes = read_int_setting(
         &conn,
@@ -195,6 +200,7 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
     )?;
     let share_one_time = read_bool_setting(&conn, "share_one_time", defaults.share_one_time)?;
     let share_permanent = read_bool_setting(&conn, "share_permanent", defaults.share_permanent)?;
+    let receive_enabled = read_bool_setting(&conn, "receive_enabled", defaults.receive_enabled)?;
     let edge_sense_width = read_int_setting(
         &conn,
         "edge_sense_width",
@@ -235,6 +241,29 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         "update_check_enabled",
         defaults.update_check_enabled,
     )?;
+    let actions_view_mode = match read_value(&conn, "actions_view_mode")? {
+        Some(value) if matches!(value.as_str(), "list" | "grid") => value,
+        Some(value) => {
+            log::warn!("设置项 actions_view_mode 的值无效（{value}），使用默认值");
+            defaults.actions_view_mode.clone()
+        }
+        None => {
+            log::warn!("缺少设置项 actions_view_mode，使用默认值");
+            defaults.actions_view_mode.clone()
+        }
+    };
+
+    let folder_drag_mode = match read_value(&conn, "folder_drag_mode")? {
+        Some(value) if matches!(value.as_str(), "zip" | "structure") => value,
+        Some(value) => {
+            log::warn!("设置项 folder_drag_mode 的值无效（{value}），使用默认值");
+            defaults.folder_drag_mode.clone()
+        }
+        None => {
+            log::warn!("缺少设置项 folder_drag_mode，使用默认值");
+            defaults.folder_drag_mode.clone()
+        }
+    };
 
     Ok(Settings {
         global_shortcut,
@@ -248,12 +277,18 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         ai_endpoint,
         ai_model,
         ai_api_key,
+        ai_ttl_enabled,
+        ocr_enabled,
+        ocr_endpoint,
+        ocr_model,
+        ocr_api_key,
         share_port,
         share_ttl_minutes,
         share_tunnel_enabled,
         share_tunnel_url,
         share_one_time,
         share_permanent,
+        receive_enabled,
         edge_sense_width,
         edge_trigger_delay_ms,
         edge_zone_offset_percent,
@@ -261,6 +296,8 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         habit_stats_enabled,
         habit_hint_enabled,
         update_check_enabled,
+        actions_view_mode,
+        folder_drag_mode,
     })
 }
 
@@ -306,9 +343,12 @@ pub fn save_setting(
             }
         }
         "ai_enabled"
+        | "ai_ttl_enabled"
+        | "ocr_enabled"
         | "share_tunnel_enabled"
         | "share_one_time"
         | "share_permanent"
+        | "receive_enabled"
         | "habit_stats_enabled"
         | "habit_hint_enabled"
         | "update_check_enabled" => {
@@ -316,17 +356,28 @@ pub fn save_setting(
                 return Err(format!("设置项 {key} 只能是 true 或 false"));
             }
         }
-        "ai_endpoint" | "share_tunnel_url" => {
+        "share_tunnel_url" => {
+            if value.chars().count() > 512 {
+                return Err("设置项 share_tunnel_url 长度不能超过 512 个字符".to_string());
+            }
+            let trimmed = value.trim();
+            if !trimmed.is_empty()
+                && !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+            {
+                return Err("公网地址必须以 http:// 或 https:// 开头".to_string());
+            }
+        }
+        "ai_endpoint" | "ocr_endpoint" => {
             if value.chars().count() > 512 {
                 return Err(format!("设置项 {key} 长度不能超过 512 个字符"));
             }
         }
-        "ai_model" => {
+        "ai_model" | "ocr_model" => {
             if value.chars().count() > 128 {
                 return Err("模型名称长度不能超过 128 个字符".to_string());
             }
         }
-        "ai_api_key" => {
+        "ai_api_key" | "ocr_api_key" => {
             if value.chars().count() > 512 {
                 return Err("API Key 长度不能超过 512 个字符".to_string());
             }
@@ -355,6 +406,16 @@ pub fn save_setting(
             Ok(scale) if (80..=140).contains(&scale) => {}
             _ => return Err("界面缩放必须在 80 到 140 之间".to_string()),
         },
+        "actions_view_mode" => {
+            if !matches!(value.as_str(), "list" | "grid") {
+                return Err("自定义功能视图只能是 list 或 grid".to_string());
+            }
+        }
+        "folder_drag_mode" => {
+            if !matches!(value.as_str(), "zip" | "structure") {
+                return Err("文件夹拖出方式只能是 zip 或 structure".to_string());
+            }
+        }
         _ => return Err(format!("不支持的设置项：{key}")),
     }
 

@@ -2,11 +2,15 @@
 
 常驻后台的 Windows 桌面「临时工作台」。把临时便签、文件中转、剪贴板历史、自定义功能和局域网分享收进同一个轻量面板：一次快捷键或一次拖拽即可呼出，用完即走，需要长期保留时再显式保存。
 
-- 当前版本：**1.1.2**
+![CraftingTable 主界面](./screenshots/main-window.png)
+
+- 当前版本：**1.2.0**
 - [下载最新版本](https://github.com/xiaopangxie123/CraftingTable/releases)
 - [使用文档（Wiki）](https://github.com/xiaopangxie123/CraftingTable/wiki)
 - [更新日志](./CHANGELOG.md)
 - 平台：Windows 10 1809+ / Windows 11
+
+> **关于维护**：作者学业繁忙，本项目随缘更新。开发过程使用 AI Coding，欢迎提交 Issue / PR，也欢迎 AI 参与贡献。
 
 ## 设计理念
 
@@ -68,16 +72,25 @@ CraftingTable 的定位是：**防打断、免复制、无缝衔接跨软件操�
 | 窗口外长按左键 300ms | 隐藏窗口（位移需小于 5px） |
 | 拖动文件到屏幕右侧中间 | 显示虚线触发框；继续拖入即可呼出并导入 |
 | 拖动文件到主窗口 | 窗口吸顶居中并高亮，放下后记录索引（单次最多 10 个） |
+| 拖入文件夹 | 记录文件夹索引并显示内部文件数量；拖出时默认打包为 zip，可在设置中改为保持原结构 |
 | 点击文件条目 | 用系统默认程序打开索引对应的源文件 |
 | 拖出文件条目 | 默认从源文件复制最新内容；按住 Shift 为剪切（成功后移除索引） |
 | `Ctrl+Z` | 输入框未聚焦时，撤销本次会话的清空/批量删除操作 |
 | 文本输入框右键 | 剪切 / 复制 / 粘贴 / 全选（应用内菜单，不弹出 WebView 默认菜单） |
+| 便签正文右键 | AI 续写 / AI 优化描述（需先在设置中启用 AI） |
 | 点击剪贴板条目 | 写回系统剪贴板 |
+| 剪贴板条目「存为便签」 | 以该条内容新建临时便签，并切到备忘页聚焦编辑器 |
+| 便签「推入剪贴板」 | 把当前正文写入系统剪贴板并加入剪贴板历史，随即跳到剪贴板页高亮该条 |
 | 点击便签标题 | 直接修改标题；清空后回退为按正文首行生成，手动固定后不会被正文修改覆盖 |
 | 临时便签「升华」 | 写入永久列表；失败保留临时便签并通知 |
+| 批量操作 | 勾选后可批量升华或删除，「全选」一键勾选当前列表全部条目 |
+| 临时便签停留时间 | 可设置 1–720 小时，到期后变灰并提示升华 / 另存为 / 丢弃 |
+| AI 识别停留时间 | 设置中手动开启；停止修改 3 秒后从正文识别时间并给出建议，正文改动会重新识别，需手动采用 |
+| 临时便签「识图」 | 选择图片后用云端 OCR 识别文字，结果直接写入一条临时便签（需先在设置中启用） |
 | 「另存为」 | 导出 `.md`，不改变便签状态 |
 | 文件「分享所选」 | 启动局域网分享，生成可配置下载次数与有效期的链接 |
 | 文件行「分享」按钮 | 单独分享该文件；已有分享会话时追加文件，旧文件链接保持有效 |
+| 设置 → 功能 → 收取 | 开启后用浏览器访问 `http://<本机 IP>:8788` 发送文字，内容自动加入临时便签 |
 
 </details>
 
@@ -92,14 +105,14 @@ CraftingTable 的定位是：**防打断、免复制、无缝衔接跨软件操�
 - [剪贴板历史](https://github.com/xiaopangxie123/CraftingTable/wiki/Feature-Clipboard)
 - [自定义功能与宏](https://github.com/xiaopangxie123/CraftingTable/wiki/Feature-Actions)
 - [AI 整理](https://github.com/xiaopangxie123/CraftingTable/wiki/Feature-AI)
-- [局域网分享](https://github.com/xiaopangxie123/CraftingTable/wiki/Feature-Share)
+- [文件分享](https://github.com/xiaopangxie123/CraftingTable/wiki/Feature-Share)
 - [关机保护、习惯统计与设置](https://github.com/xiaopangxie123/CraftingTable/wiki/Feature-System)
 
 **开发者**
 
 - [架构概览](https://github.com/xiaopangxie123/CraftingTable/wiki/Dev-Architecture)
 - [数据存储与迁移](https://github.com/xiaopangxie123/CraftingTable/wiki/Dev-Data-Storage)
-- [参与贡献](https://github.com/xiaopangxie123/CraftingTable/wiki/Contributing)：技术栈、目录结构、开发命令、命令清单、验收清单
+- [参与贡献](https://github.com/xiaopangxie123/CraftingTable/wiki/Contributing)：技术栈、目录结构、开发命令、命令清单
 
 ## 数据与隐私
 
@@ -110,6 +123,12 @@ CraftingTable 的定位是：**防打断、免复制、无缝衔接跨软件操�
 - **临时便签重启后不见了？** 这是预期设计。确需保留时使用「升华」或「另存为」。
 - **`npm run tauri dev` 报 `cargo metadata ... program not found`？** Rust 未加入 `PATH`，见 [参与贡献](https://github.com/xiaopangxie123/CraftingTable/wiki/Contributing)。
 - **窗口没有圆角 / 快捷键无效 / 分享链接打不开？** 见 [使用文档（Wiki）](https://github.com/xiaopangxie123/CraftingTable/wiki)。
+
+## 第三方组件
+
+- **[7-Zip](https://www.7-zip.org/)**（`src-tauri/resources/7z.dll`）：把文件夹拖出到资源管理器时用于现场打包 zip。运行时通过 `CreateObject` 动态加载原版 DLL，不修改其代码，用户可自行替换。
+
+  许可证义务：7-Zip 的二进制再分发要求随附许可证信息，因此完整许可证（含 LGPL 主体、7z.dll 中部分代码的 LGPL + unRAR 限制、BSD 3-clause 与 BSD 2-clause 条款）随安装包分发在 `resources/7-Zip-License.txt`；unRAR 代码仅用于解压，不得用于开发 RAR/WinRAR 兼容压缩器。源码见 [7-Zip Source Code](https://www.7-zip.org/sdk.html)。感谢 Igor Pavlov 与 7-Zip 贡献者。
 
 ## 许可证
 

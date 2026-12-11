@@ -161,6 +161,31 @@ pub fn run() {
             commands::window::register_shortcut_from_settings(app.handle());
             commands::macros::register_enabled_macros(app.handle());
 
+            // 收取：设置中开启后随应用启动
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let enabled = {
+                        let state = handle.state::<state::AppState>();
+                        let Ok(conn) = state.db.lock() else {
+                            return;
+                        };
+                        conn.query_row(
+                            "SELECT value FROM settings WHERE key = 'receive_enabled'",
+                            [],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .map(|value| matches!(value.as_str(), "true" | "1"))
+                        .unwrap_or(false)
+                    };
+                    if enabled {
+                        if let Err(err) = commands::receive::start_server(handle).await {
+                            log::warn!("自动启动收取服务失败：{err}");
+                        }
+                    }
+                });
+            }
+
             if let Err(err) = commands::window::create_tray(app.handle()) {
                 log::warn!("创建系统托盘失败：{err}");
             }
@@ -182,6 +207,8 @@ pub fn run() {
             commands::files::undo_last,
             commands::files::prepare_cut,
             commands::files::finish_cut,
+            commands::files::prepare_drag_path,
+            commands::files::check_file_sources,
             commands::files::get_drag_icon,
             commands::notes::list_notes,
             commands::notes::create_note,
@@ -189,9 +216,13 @@ pub fn run() {
             commands::notes::delete_note,
             commands::notes::delete_notes,
             commands::notes::list_temp_notes,
+            commands::notes::set_temp_note_pinned,
+            commands::notes::set_note_pinned,
             commands::notes::create_temp_note,
             commands::notes::update_temp_note,
             commands::notes::delete_temp_note,
+            commands::notes::delete_temp_notes,
+            commands::notes::set_temp_note_ttl,
             commands::notes::promote_temp_notes,
             commands::notes::export_note_markdown,
             commands::ai::ai_test_connection,
@@ -200,6 +231,10 @@ pub fn run() {
             commands::ai::ai_apply_tags,
             commands::ai::ai_apply_categories,
             commands::ai::ai_apply_merge,
+            commands::ai::ai_continue_note,
+            commands::ai::ai_polish_note,
+            commands::ai::ai_suggest_ttl,
+            commands::ocr::ocr_image,
             commands::autostart::set_auto_start,
             commands::settings::get_settings,
             commands::settings::save_setting,
@@ -208,6 +243,7 @@ pub fn run() {
             commands::clipboard::clear_clipboard,
             commands::clipboard::read_clipboard_text,
             commands::clipboard::write_clipboard_text,
+            commands::clipboard::push_clipboard_text,
             commands::macros::list_macros,
             commands::macros::create_macro,
             commands::macros::update_macro,
@@ -218,6 +254,9 @@ pub fn run() {
             commands::share::stop_share_file,
             commands::share::stop_share,
             commands::share::get_share_status,
+            commands::receive::start_receive,
+            commands::receive::stop_receive,
+            commands::receive::get_receive_status,
             commands::quick_actions::list_quick_actions,
             commands::quick_actions::create_quick_action,
             commands::quick_actions::update_quick_action,

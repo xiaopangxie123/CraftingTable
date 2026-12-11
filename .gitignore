@@ -57,3 +57,5 @@ desktop.ini
 .trae-html-share-packages/
 icon-temp.png
 release/
+# 本地克隆的 GitHub Wiki 仓库
+wiki/
