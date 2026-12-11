@@ -8,6 +8,7 @@ pub mod macros;
 pub mod notes;
 pub mod ocr;
 pub mod quick_actions;
+pub mod receive;
 pub mod share;
 pub mod settings;
 pub mod shutdown;

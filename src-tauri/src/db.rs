@@ -143,6 +143,10 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
     "#,
+    // v17：收取（浏览器发送备忘到临时便签），默认关闭
+    r#"
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('receive_enabled', 'false');
+    "#,
 ];
 
 /// 打开（或创建）数据库并执行迁移

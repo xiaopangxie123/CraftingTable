@@ -161,6 +161,31 @@ pub fn run() {
             commands::window::register_shortcut_from_settings(app.handle());
             commands::macros::register_enabled_macros(app.handle());
 
+            // 收取：设置中开启后随应用启动
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let enabled = {
+                        let state = handle.state::<state::AppState>();
+                        let Ok(conn) = state.db.lock() else {
+                            return;
+                        };
+                        conn.query_row(
+                            "SELECT value FROM settings WHERE key = 'receive_enabled'",
+                            [],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .map(|value| matches!(value.as_str(), "true" | "1"))
+                        .unwrap_or(false)
+                    };
+                    if enabled {
+                        if let Err(err) = commands::receive::start_server(handle).await {
+                            log::warn!("自动启动收取服务失败：{err}");
+                        }
+                    }
+                });
+            }
+
             if let Err(err) = commands::window::create_tray(app.handle()) {
                 log::warn!("创建系统托盘失败：{err}");
             }
@@ -229,6 +254,9 @@ pub fn run() {
             commands::share::stop_share_file,
             commands::share::stop_share,
             commands::share::get_share_status,
+            commands::receive::start_receive,
+            commands::receive::stop_receive,
+            commands::receive::get_receive_status,
             commands::quick_actions::list_quick_actions,
             commands::quick_actions::create_quick_action,
             commands::quick_actions::update_quick_action,

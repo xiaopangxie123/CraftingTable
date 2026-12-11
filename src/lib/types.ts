@@ -202,6 +202,13 @@ export interface ShareInfo {
   files: ShareFileLink[]
 }
 
+/// 收取服务状态
+export interface ReceiveInfo {
+  active: boolean
+  url: string
+  port: number
+}
+
 /// 与后端 Settings 结构一致（Rust 侧 serde camelCase）
 export interface Settings {
   globalShortcut: string
@@ -232,6 +239,8 @@ export interface Settings {
   shareTunnelUrl: string
   shareOneTime: boolean
   sharePermanent: boolean
+  /// 收取：允许同局域网设备通过浏览器发送备忘文本
+  receiveEnabled: boolean
   /// P2 预留：边缘感应宽度
   edgeSenseWidth: number
   /// P2 预留：边缘触发时序

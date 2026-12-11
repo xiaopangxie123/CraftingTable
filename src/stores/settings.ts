@@ -27,6 +27,7 @@ const DEFAULT_SETTINGS: Settings = {
   shareTunnelUrl: '',
   shareOneTime: true,
   sharePermanent: false,
+  receiveEnabled: false,
   edgeSenseWidth: 8,
   edgeTriggerDelayMs: 150,
   edgeZoneOffsetPercent: 0,

@@ -13,6 +13,7 @@ import type {
   NoteKind,
   QuickAction,
   QuickActionType,
+  ReceiveInfo,
   Settings,
   ShareInfo,
   StorageInfo,
@@ -275,6 +276,21 @@ export function stopShare(): Promise<void> {
 /// 当前分享会话；无活动会话时返回 null
 export function getShareStatus(): Promise<ShareInfo | null> {
   return invokeCommand<ShareInfo | null>('get_share_status')
+}
+
+/// 开启收取：启动浏览器发送备忘的网页服务
+export function startReceive(): Promise<ReceiveInfo> {
+  return invokeCommand<ReceiveInfo>('start_receive')
+}
+
+/// 关闭收取服务
+export function stopReceive(): Promise<void> {
+  return invokeCommand<void>('stop_receive')
+}
+
+/// 收取服务状态；未启动时 active 为 false
+export function getReceiveStatus(): Promise<ReceiveInfo> {
+  return invokeCommand<ReceiveInfo>('get_receive_status')
 }
 
 export function listQuickActions(): Promise<QuickAction[]> {

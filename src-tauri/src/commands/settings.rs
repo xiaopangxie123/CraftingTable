@@ -200,6 +200,7 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
     )?;
     let share_one_time = read_bool_setting(&conn, "share_one_time", defaults.share_one_time)?;
     let share_permanent = read_bool_setting(&conn, "share_permanent", defaults.share_permanent)?;
+    let receive_enabled = read_bool_setting(&conn, "receive_enabled", defaults.receive_enabled)?;
     let edge_sense_width = read_int_setting(
         &conn,
         "edge_sense_width",
@@ -287,6 +288,7 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         share_tunnel_url,
         share_one_time,
         share_permanent,
+        receive_enabled,
         edge_sense_width,
         edge_trigger_delay_ms,
         edge_zone_offset_percent,
@@ -346,6 +348,7 @@ pub fn save_setting(
         | "share_tunnel_enabled"
         | "share_one_time"
         | "share_permanent"
+        | "receive_enabled"
         | "habit_stats_enabled"
         | "habit_hint_enabled"
         | "update_check_enabled" => {

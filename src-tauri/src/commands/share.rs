@@ -83,7 +83,7 @@ pub struct ShareInfo {
     pub files: Vec<ShareFileLink>,
 }
 
-fn now_millis() -> i64 {
+pub(crate) fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as i64)
@@ -132,7 +132,7 @@ fn read_int_setting(conn: &Connection, key: &str, default: i64) -> i64 {
     .unwrap_or(default)
 }
 
-fn read_bool_setting(conn: &Connection, key: &str, default: bool) -> bool {
+pub(crate) fn read_bool_setting(conn: &Connection, key: &str, default: bool) -> bool {
     conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
         row.get::<_, String>(0)
     })
@@ -143,7 +143,7 @@ fn read_bool_setting(conn: &Connection, key: &str, default: bool) -> bool {
     .unwrap_or(default)
 }
 
-fn read_text_setting(conn: &Connection, key: &str, default: &str) -> String {
+pub(crate) fn read_text_setting(conn: &Connection, key: &str, default: &str) -> String {
     conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
         row.get::<_, String>(0)
     })
@@ -154,7 +154,7 @@ fn read_text_setting(conn: &Connection, key: &str, default: &str) -> String {
 }
 
 /// 校验并规范化公网地址：仅接受 http(s)，去掉末尾斜杠
-fn public_base_url(raw: &str) -> Option<String> {
+pub(crate) fn public_base_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() || trimmed.chars().count() > 512 {
         return None;
@@ -172,7 +172,7 @@ fn random_token() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn lan_ip() -> Option<IpAddr> {
+pub(crate) fn lan_ip() -> Option<IpAddr> {
     // UDP connect 不会发送数据，只用于让系统选择出口网卡地址
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("8.8.8.8:80").ok()?;
@@ -192,7 +192,7 @@ fn percent_encode(value: &str) -> String {
     encoded
 }
 
-fn notify(app: &AppHandle, title: &str, body: &str) {
+pub(crate) fn notify(app: &AppHandle, title: &str, body: &str) {
     use tauri_plugin_notification::NotificationExt;
 
     if let Err(err) = app.notification().builder().title(title).body(body).show() {

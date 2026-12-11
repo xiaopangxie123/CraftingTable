@@ -11,6 +11,8 @@ import {
 } from 'vue'
 import { open, save as saveFileDialog } from '@tauri-apps/plugin-dialog'
 import { sendNotification } from '@tauri-apps/plugin-notification'
+import { listen } from '@tauri-apps/api/event'
+import type { UnlistenFn } from '@tauri-apps/api/event'
 import {
   aiApplyMerge,
   aiApplyCategories,
@@ -20,6 +22,8 @@ import {
   aiSuggestNotes,
   aiSuggestTtl,
   exportNoteMarkdown,
+  listNotes,
+  listTempNotes,
   ocrImage,
   pushClipboardText,
 } from '../../lib/api'
@@ -76,6 +80,8 @@ const aiTtlNoteId = ref<number | null>(null)
 let ttlSuggestTimer = -1
 let ttlSuggesting = false
 let ttlClockTimer = -1
+/// 后端便签更新事件的取消函数
+const unlistenNoteEvents: UnlistenFn[] = []
 /// 图片 OCR 进行中状态，避免重复触发
 const ocrLoading = ref(false)
 /// 多选升华：勾选的临时便签 id
@@ -455,6 +461,27 @@ async function loadNotes() {
     ensureSelection()
   } catch (error) {
     showError(t('加载便签失败', 'Failed to load notes'), error)
+  }
+}
+
+/// 外部新增便签（收取 / 宏 / AI）时只合并新条目，避免覆盖正在编辑的本地内容
+async function syncExternalNotes() {
+  try {
+    const [permanent, temp] = await Promise.all([listNotes(), listTempNotes()])
+    const knownTemp = new Set(store.temp.map((note) => note.id))
+    const addedTemp = temp.filter((note) => !knownTemp.has(note.id))
+    if (addedTemp.length > 0) {
+      store.temp = [...addedTemp, ...store.temp]
+    }
+    const knownPermanent = new Set(store.permanent.map((note) => note.id))
+    const addedPermanent = permanent.filter(
+      (note) => !knownPermanent.has(note.id),
+    )
+    if (addedPermanent.length > 0) {
+      store.permanent = [...addedPermanent, ...store.permanent]
+    }
+  } catch (error) {
+    console.warn('[notes] 同步外部便签失败', error)
   }
 }
 
@@ -1331,6 +1358,22 @@ onMounted(async () => {
   }, 1_000)
   await loadNotes()
   applyPendingFocus()
+
+  // 收取、宏、AI 等后端新增便签时同步列表
+  try {
+    unlistenNoteEvents.push(
+      await listen('temp-notes-updated', () => {
+        void syncExternalNotes()
+      }),
+    )
+    unlistenNoteEvents.push(
+      await listen('notes-updated', () => {
+        void syncExternalNotes()
+      }),
+    )
+  } catch (error) {
+    console.warn('[notes] 订阅便签更新事件失败', error)
+  }
 })
 
 watch(
@@ -1369,6 +1412,10 @@ onUnmounted(() => {
     window.clearInterval(ttlClockTimer)
     ttlClockTimer = -1
   }
+  for (const unlisten of unlistenNoteEvents) {
+    unlisten()
+  }
+  unlistenNoteEvents.length = 0
 })
 </script>
 

@@ -7,6 +7,7 @@ import {
   createMacro,
   deleteMacro,
   getHabitSummary,
+  getReceiveStatus,
   getStorageInfo,
   listMacros,
   migrateStorage,
@@ -15,6 +16,8 @@ import {
   saveSetting,
   setAutoStart,
   setMacroEnabled,
+  startReceive,
+  stopReceive,
   updateMacro,
   updateShortcut,
 } from '../../lib/api'
@@ -25,6 +28,7 @@ import type {
   Macro,
   MacroAction,
   MacroActionType,
+  ReceiveInfo,
   StorageInfo,
   Theme,
 } from '../../lib/types'
@@ -1426,6 +1430,67 @@ async function commitShareTunnelUrl() {
   shareTunnelUrl.value = saved ? trimmed : settingsStore.settings.shareTunnelUrl
 }
 
+/* ---------- 收取 ---------- */
+
+const receiveInfo = ref<ReceiveInfo | null>(null)
+const receiveSettingsError = ref('')
+const savingReceive = ref(false)
+
+/// 开启收取后同步服务状态：服务可能因端口占用而未能启动
+watch(
+  () => settingsStore.settings.receiveEnabled,
+  (enabled) => {
+    if (!enabled) {
+      receiveInfo.value = null
+      return
+    }
+    void getReceiveStatus()
+      .then((info) => {
+        receiveInfo.value = info
+      })
+      .catch((error) => {
+        console.warn('[settings] 读取收取状态失败', error)
+      })
+  },
+  { immediate: true },
+)
+
+async function onReceiveChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.receiveEnabled
+  if (next === current) {
+    return
+  }
+
+  savingReceive.value = true
+  receiveSettingsError.value = ''
+  try {
+    await saveSetting('receive_enabled', next ? 'true' : 'false')
+    settingsStore.updateLocal({ receiveEnabled: next })
+    if (next) {
+      receiveInfo.value = await startReceive()
+    } else {
+      await stopReceive()
+      receiveInfo.value = null
+    }
+  } catch (error) {
+    input.checked = current
+    receiveSettingsError.value = errorText(
+      error,
+      t('切换收取开关失败', 'Failed to toggle receiving'),
+    )
+    console.warn('[settings] 切换收取失败', error)
+  } finally {
+    savingReceive.value = false
+  }
+}
+
+/// 输入框获得焦点时全选，方便直接复制访问地址
+function selectReceiveUrl(event: FocusEvent) {
+  ;(event.target as HTMLInputElement).select()
+}
+
 /* ---------- 使用习惯 ---------- */
 
 const FEATURE_LABELS: Record<string, [string, string]> = {
@@ -2824,6 +2889,80 @@ async function confirmClearHabitStats() {
               t(
                 '修改端口、公网地址或有效期后，需要停止并重新开始分享才会生效。',
                 'After changing the port, public address, or expiry, stop and restart sharing for the change to take effect.',
+              )
+            }}
+          </p>
+        </section>
+
+        <section
+          v-if="settingsCategory === 'features'"
+          class="settings-section"
+        >
+          <h3 class="settings-section-title">
+            {{ t('收取', 'Receive') }}
+          </h3>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="receive-enabled"
+            >
+              {{ t('启用收取', 'Enable receiving') }}
+            </label>
+            <input
+              id="receive-enabled"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.receiveEnabled"
+              :disabled="savingReceive"
+              @change="onReceiveChange"
+            >
+          </div>
+          <p class="settings-hint">
+            {{
+              t(
+                '开启后，同一局域网的手机或电脑可用浏览器打开下面的地址，把文字发送到本机，内容会自动加入临时便签；默认关闭，只在应用运行期间有效。',
+                'When enabled, a phone or another computer on the same LAN can open the address below and send text to this computer; the text becomes a temporary note. Off by default and only available while the app is running.',
+              )
+            }}
+          </p>
+          <div
+            v-if="settingsStore.settings.receiveEnabled"
+            class="settings-row"
+          >
+            <label
+              class="settings-label"
+              for="receive-url"
+            >
+              {{ t('访问地址', 'Address') }}
+            </label>
+            <input
+              id="receive-url"
+              class="text-input"
+              type="text"
+              readonly
+              :value="receiveInfo?.url || ''"
+              :placeholder="
+                receiveInfo?.active
+                  ? ''
+                  : t(
+                      '服务未启动，端口 8788 可能被占用',
+                      'Service not running; port 8788 may be in use',
+                    )
+              "
+              @focus="selectReceiveUrl"
+            >
+          </div>
+          <p
+            v-if="receiveSettingsError"
+            class="settings-error"
+          >
+            {{ receiveSettingsError }}
+          </p>
+          <p class="settings-hint">
+            {{
+              t(
+                '服务端口为 8788，不设密码：请只在可信网络内开启。启用“公网分享”并填写公网地址后，这里也会使用该地址，需自行把端口 8788 转发到本机。',
+                'The service listens on port 8788 without a password, so only enable it on trusted networks. When public sharing is enabled with a public address, that address is shown here too; forward port 8788 to this computer yourself.',
               )
             }}
           </p>

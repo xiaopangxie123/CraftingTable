@@ -92,6 +92,8 @@ pub struct Settings {
     pub share_one_time: bool,
     /// 分享是否永久有效（忽略有效期分钟数）
     pub share_permanent: bool,
+    /// 收取：允许同局域网设备通过浏览器发送备忘文本
+    pub receive_enabled: bool,
     /// 边缘感应宽度（逻辑像素）
     pub edge_sense_width: i64,
     /// 边缘触发延迟（毫秒）
@@ -147,6 +149,7 @@ impl Default for Settings {
             share_tunnel_url: String::new(),
             share_one_time: true,
             share_permanent: false,
+            receive_enabled: false,
             edge_sense_width: 8,
             edge_trigger_delay_ms: 150,
             edge_zone_offset_percent: 0,
