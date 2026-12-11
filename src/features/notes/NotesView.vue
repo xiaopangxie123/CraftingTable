@@ -1200,7 +1200,7 @@ onUnmounted(() => {
             class="category-input"
             type="text"
             maxlength="32"
-            :placeholder="t('分类（可手动填写或使用 AI 整理）', 'Category (enter manually or use AI Organize)')"
+            :placeholder="t('分类', 'Category')"
             :aria-label="t('便签分类', 'Note category')"
             @input="scheduleSave"
           >
@@ -1212,7 +1212,7 @@ onUnmounted(() => {
             :disabled="!aiEnabled || aiLoading"
             :title="
               aiEnabled
-                ? t('让 AI 给出标签、合并与升华建议（确认后才应用）', 'Let AI suggest tags, merges, and promotions (applied after confirmation)')
+                ? t('让 AI 给出标签、合并与升华建议', 'Let AI suggest tags, merges, and promotions')
                 : t('请先在设置中启用 AI', 'Enable AI in Settings first')
             "
             @click="openAiSuggest"
