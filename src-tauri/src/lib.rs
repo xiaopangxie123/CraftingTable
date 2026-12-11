@@ -192,6 +192,7 @@ pub fn run() {
             commands::notes::create_temp_note,
             commands::notes::update_temp_note,
             commands::notes::delete_temp_note,
+            commands::notes::delete_temp_notes,
             commands::notes::promote_temp_notes,
             commands::notes::export_note_markdown,
             commands::ai::ai_test_connection,

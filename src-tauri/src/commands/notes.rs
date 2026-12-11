@@ -275,6 +275,24 @@ pub fn delete_notes(ids: Vec<i64>, state: tauri::State<AppState>) -> Result<usiz
     Ok(deleted)
 }
 
+/// 批量删除临时便签；只改内存，返回实际删除条数
+#[tauri::command]
+pub fn delete_temp_notes(ids: Vec<i64>, state: tauri::State<AppState>) -> Result<usize, String> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+
+    let mut temps = state
+        .temp_notes
+        .lock()
+        .map_err(|_| "临时便签锁不可用".to_string())?;
+    let before = temps.len();
+    temps.retain(|note| !ids.contains(&note.id));
+    let deleted = before - temps.len();
+    log::info!("批量删除临时便签 {deleted} 条");
+    Ok(deleted)
+}
+
 /// 列出内存中的临时便签
 #[tauri::command]
 pub fn list_temp_notes(state: tauri::State<AppState>) -> Result<Vec<TempNote>, String> {

@@ -59,6 +59,8 @@ const checkedTempIds = ref<number[]>([])
 /// 多选删除：勾选的永久便签 id
 const checkedPermanentIds = ref<number[]>([])
 const confirmBatchDelete = ref(false)
+/// 临时便签批量删除的内联确认
+const confirmTempBatchDelete = ref(false)
 
 /* ---------- AI 整理 ---------- */
 const aiOpen = ref(false)
@@ -479,6 +481,9 @@ function toggleTempCheck(id: number) {
   checkedTempIds.value = checkedTempIds.value.includes(id)
     ? checkedTempIds.value.filter((item) => item !== id)
     : [...checkedTempIds.value, id]
+  if (checkedTempIds.value.length === 0) {
+    confirmTempBatchDelete.value = false
+  }
 }
 
 function togglePermanentCheck(id: number) {
@@ -545,6 +550,71 @@ async function deleteCheckedPermanents() {
     const [temp] = store.temp
     if (temp) {
       loadEditor(temp, 'temp')
+    } else {
+      clearSelection()
+    }
+  }
+  errorMessage.value = ''
+}
+
+/// 批量删除临时便签：确认后清空内存，必要时切换当前选中项
+async function deleteCheckedTemps() {
+  const ids = [...checkedTempIds.value]
+  if (ids.length === 0 || batchDeleting.value) {
+    return
+  }
+
+  batchDeleting.value = true
+  confirmTempBatchDelete.value = false
+
+  const selectedWillBeDeleted =
+    kind.value === 'temp' &&
+    selectedId.value !== null &&
+    ids.includes(selectedId.value)
+
+  // 当前编辑项即将被删：取消挂起的保存，避免迟到响应写回
+  if (selectedWillBeDeleted) {
+    if (saveTimer !== -1) {
+      window.clearTimeout(saveTimer)
+      saveTimer = -1
+    }
+    dirty = false
+    saveVersion += 1
+  }
+
+  const index = store.temp.findIndex((note) => note.id === selectedId.value)
+
+  try {
+    await store.removeTemps(ids)
+  } catch (error) {
+    if (selectedWillBeDeleted) {
+      dirty = true
+    }
+    showError(
+      t('批量删除临时便签失败', 'Failed to delete selected temporary notes'),
+      error,
+    )
+    return
+  } finally {
+    batchDeleting.value = false
+  }
+
+  checkedTempIds.value = checkedTempIds.value.filter(
+    (id) => !ids.includes(id),
+  )
+
+  if (!selectedWillBeDeleted) {
+    errorMessage.value = ''
+    return
+  }
+
+  const next = store.temp[Math.min(Math.max(index, 0), store.temp.length - 1)]
+  if (next) {
+    loadEditor(next, 'temp')
+  } else {
+    const [permanent] = store.permanent
+    if (permanent) {
+      loadEditor(permanent, 'permanent')
     } else {
       clearSelection()
     }
@@ -888,6 +958,14 @@ watch([tempNotes, permanentNotes], () => {
   if (kept.length === 0) {
     confirmBatchDelete.value = false
   }
+  const existingTemp = new Set(store.temp.map((note) => note.id))
+  const keptTemp = checkedTempIds.value.filter((id) => existingTemp.has(id))
+  if (keptTemp.length !== checkedTempIds.value.length) {
+    checkedTempIds.value = keptTemp
+  }
+  if (keptTemp.length === 0) {
+    confirmTempBatchDelete.value = false
+  }
   if (kind.value !== null && !selectedNote.value) {
     ensureSelection()
   }
@@ -931,6 +1009,7 @@ onUnmounted(() => {
           </span>
           <div class="panel-actions">
             <button
+              v-if="checkedTempIds.length === 0"
               type="button"
               class="panel-action"
               :disabled="ocrLoading"
@@ -953,6 +1032,16 @@ onUnmounted(() => {
               {{ t('升华 {count}', 'Promote {count}', { count: checkedTempIds.length }) }}
             </button>
             <button
+              v-if="checkedTempIds.length > 0"
+              type="button"
+              class="panel-action danger"
+              :disabled="batchDeleting"
+              @click="confirmTempBatchDelete = true"
+            >
+              {{ t('删除 {count}', 'Delete {count}', { count: checkedTempIds.length }) }}
+            </button>
+            <button
+              v-if="checkedTempIds.length === 0"
               type="button"
               class="panel-action"
               @click="createTempAction"
@@ -961,6 +1050,26 @@ onUnmounted(() => {
             </button>
           </div>
         </header>
+        <div
+          v-if="confirmTempBatchDelete"
+          class="panel-confirm"
+        >
+          <span>{{ t('删除所选 {count} 条临时便签？', 'Delete the {count} selected temporary notes?', { count: checkedTempIds.length }) }}</span>
+          <button
+            type="button"
+            class="confirm-btn"
+            @click="deleteCheckedTemps"
+          >
+            {{ t('删除', 'Delete') }}
+          </button>
+          <button
+            type="button"
+            class="cancel-btn"
+            @click="confirmTempBatchDelete = false"
+          >
+            {{ t('取消', 'Cancel') }}
+          </button>
+        </div>
         <div class="panel-list">
           <div
             v-for="group in tempGroups"

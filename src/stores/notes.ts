@@ -4,6 +4,7 @@ import {
   deleteNote,
   deleteNotes,
   deleteTempNote,
+  deleteTempNotes,
   listNotes,
   listTempNotes,
   promoteTempNotes,
@@ -62,6 +63,16 @@ export const useNotesStore = defineStore('notes', {
     async removeTemp(id: number) {
       await deleteTempNote(id)
       this.temp = this.temp.filter((note) => note.id !== id)
+    },
+
+    /// 批量删除临时便签：只改内存，成功后同步本地列表
+    async removeTemps(ids: number[]) {
+      if (ids.length === 0) {
+        return
+      }
+      await deleteTempNotes(ids)
+      const removed = new Set(ids)
+      this.temp = this.temp.filter((note) => !removed.has(note.id))
     },
 
     /// 永久便签沿用 P0 的 500ms 防抖保存入口

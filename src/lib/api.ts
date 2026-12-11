@@ -116,6 +116,11 @@ export function deleteTempNote(id: number): Promise<void> {
   return invokeCommand<void>('delete_temp_note', { id })
 }
 
+/// 批量删除临时便签，返回实际删除条数
+export function deleteTempNotes(ids: number[]): Promise<number> {
+  return invokeCommand<number>('delete_temp_notes', { ids })
+}
+
 export function promoteTempNotes(ids: number[]): Promise<number[]> {
   return invokeCommand<number[]>('promote_temp_notes', { ids })
 }
