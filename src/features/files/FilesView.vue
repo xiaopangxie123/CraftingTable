@@ -1483,6 +1483,7 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--divider);
   color: #c46a6a;
   font-size: 11.5px;
+  animation: slide-down-in 0.16s ease both;
 }
 
 .error-text {
@@ -1532,6 +1533,7 @@ onUnmounted(() => {
   border-radius: 8px;
   cursor: grab;
   transition: background-color 0.15s ease;
+  animation: fade-row-in 0.16s ease both;
 }
 
 .file-row:hover {
@@ -1747,6 +1749,7 @@ onUnmounted(() => {
   background: rgba(12, 12, 20, 0.24);
   backdrop-filter: blur(2px);
   -webkit-backdrop-filter: blur(2px);
+  animation: overlay-fade-in 0.16s ease both;
 }
 
 .clear-card {
@@ -1757,6 +1760,7 @@ onUnmounted(() => {
   border-radius: 12px;
   background: var(--panel-bg);
   box-shadow: var(--shadow);
+  animation: dialog-pop-in 0.18s ease both;
 }
 
 .clear-title {
@@ -1790,6 +1794,7 @@ onUnmounted(() => {
   border-radius: 12px;
   background: var(--panel-bg);
   box-shadow: var(--shadow);
+  animation: dialog-pop-in 0.18s ease both;
 }
 
 .share-url {

@@ -44,7 +44,19 @@ type SettingsCategory = 'general' | 'interaction' | 'features' | 'data'
 const settingsCategory = ref<SettingsCategory>('general')
 const settingsBody = ref<HTMLElement | null>(null)
 
-watch(settingsCategory, () => {
+/// 分类顺序，用于决定切换时内容向左还是向右滑入
+const CATEGORY_ORDER: SettingsCategory[] = [
+  'general',
+  'interaction',
+  'features',
+  'data',
+]
+const slideDirection = ref<'forward' | 'backward'>('forward')
+
+watch(settingsCategory, (next, prev) => {
+  const nextIndex = CATEGORY_ORDER.indexOf(next)
+  const prevIndex = prev ? CATEGORY_ORDER.indexOf(prev) : nextIndex
+  slideDirection.value = nextIndex >= prevIndex ? 'forward' : 'backward'
   settingsBody.value?.scrollTo({ top: 0 })
 })
 
@@ -1715,6 +1727,14 @@ async function confirmClearHabitStats() {
         ref="settingsBody"
         class="settings-body"
       >
+        <Transition
+          :name="`settings-${slideDirection}`"
+          mode="out-in"
+        >
+          <div
+            :key="settingsCategory"
+            class="settings-category-panel"
+          >
         <section
           v-if="settingsCategory === 'general'"
           class="settings-section"
@@ -3176,6 +3196,8 @@ async function confirmClearHabitStats() {
             }}
           </p>
         </section>
+          </div>
+        </Transition>
       </div>
     </aside>
   </Transition>

@@ -36,6 +36,18 @@ const TAB_KEYS: TabKey[] = ['notes', 'files', 'clipboard', 'actions']
 
 const activeView = computed(() => views[uiStore.activeTab])
 
+/// 视图切换方向：按 Tab 顺序决定向左还是向右滑动
+const viewDirection = ref<'forward' | 'backward'>('forward')
+/// 便签 ↔ 剪贴板互转时使用更醒目的跳转动效
+const jumpFx = ref(false)
+let jumpFxTimer = -1
+const viewTransition = computed(() => {
+  if (jumpFx.value) {
+    return 'view-jump'
+  }
+  return viewDirection.value === 'forward' ? 'view-forward' : 'view-backward'
+})
+
 /// 只记录功能与动作，不含便签正文等敏感内容
 function trackView(tab: TabKey) {
   recordHabitEvent(tab, 'view').catch((error) => {
@@ -45,7 +57,20 @@ function trackView(tab: TabKey) {
 
 watch(
   () => uiStore.activeTab,
-  (tab) => {
+  (tab, prev) => {
+    const nextIndex = TAB_KEYS.indexOf(tab)
+    const prevIndex = prev ? TAB_KEYS.indexOf(prev) : nextIndex
+    viewDirection.value = nextIndex >= prevIndex ? 'forward' : 'backward'
+    // 一次性动效标记：读完即清空，避免影响后续普通切换
+    jumpFx.value = uiStore.viewFx === 'jump'
+    uiStore.viewFx = null
+    if (jumpFx.value) {
+      window.clearTimeout(jumpFxTimer)
+      jumpFxTimer = window.setTimeout(() => {
+        jumpFx.value = false
+        jumpFxTimer = -1
+      }, 680)
+    }
     if (uiStore.visible) {
       trackView(tab)
     }
@@ -336,10 +361,18 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div class="content">
-      <KeepAlive>
-        <component :is="activeView" />
-      </KeepAlive>
+    <div
+      class="content"
+      :class="{ 'content-jump': jumpFx }"
+    >
+      <Transition
+        :name="viewTransition"
+        mode="out-in"
+      >
+        <KeepAlive>
+          <component :is="activeView" />
+        </KeepAlive>
+      </Transition>
       <SettingsPanel />
     </div>
 

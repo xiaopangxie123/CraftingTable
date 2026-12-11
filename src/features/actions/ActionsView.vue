@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import {
   createQuickAction,
   deleteQuickAction,
@@ -25,6 +25,8 @@ const saving = ref(false)
 const runningId = ref<number | null>(null)
 const pendingDeleteId = ref<number | null>(null)
 const draft = ref<ActionDraft | null>(null)
+/// 视图根节点，用于新建时把编辑器滚动到可见位置
+const actionsView = ref<HTMLElement | null>(null)
 const settingsStore = useSettingsStore()
 /// 视图模式持久化在设置中，重启后保持上次选择
 const viewMode = computed(() => settingsStore.settings.actionsViewMode)
@@ -75,7 +77,7 @@ async function loadActions() {
   }
 }
 
-function startCreate() {
+async function startCreate() {
   errorMessage.value = ''
   pendingDeleteId.value = null
   draft.value = {
@@ -84,6 +86,12 @@ function startCreate() {
     actionType: 'run_command',
     target: '',
   }
+  // 编辑器固定在列表下方，新建后滚到底部让入场动画可见
+  await nextTick()
+  actionsView.value?.scrollTo({
+    top: actionsView.value.scrollHeight,
+    behavior: 'smooth',
+  })
 }
 
 function startEdit(action: QuickAction) {
@@ -189,7 +197,10 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="actions-view">
+  <section
+    ref="actionsView"
+    class="actions-view"
+  >
     <header class="actions-toolbar">
       <div class="actions-summary">
         <span class="actions-count">{{
@@ -754,6 +765,7 @@ onMounted(() => {
   color: #c46a6a;
   font-size: 11px;
   line-height: 1.5;
+  animation: slide-down-in 0.16s ease both;
 }
 
 .error-text {
@@ -814,6 +826,7 @@ onMounted(() => {
   transition:
     background-color 0.15s ease,
     border-color 0.15s ease;
+  animation: fade-row-in 0.16s ease both;
 }
 
 .action-tile:hover {
@@ -969,6 +982,7 @@ onMounted(() => {
   border: 1px solid var(--divider);
   border-radius: 10px;
   background: var(--surface);
+  animation: fade-row-in 0.16s ease both;
 }
 
 .action-main {
@@ -1073,6 +1087,7 @@ onMounted(() => {
   border: 1px solid var(--divider);
   border-radius: 10px;
   background: var(--panel-bg);
+  animation: slide-down-in 0.18s ease both;
 }
 
 .editor-row {

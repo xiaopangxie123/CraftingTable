@@ -267,10 +267,70 @@ function showError(action: string, error: unknown) {
   console.warn(`[notes] ${action}`, error)
 }
 
+/// 两个便签列表容器，用于置顶时计算行位置做 FLIP 动画
+const tempListEl = ref<HTMLElement | null>(null)
+const permListEl = ref<HTMLElement | null>(null)
+
+/// 置顶 / 取消置顶后的 FLIP 动画：被操作的行滑到新位置，其余行平滑让位
+async function animatePinMove(
+  container: HTMLElement | null,
+  pinId: number,
+  action: () => Promise<void>,
+) {
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const rowsBefore = new Map<number, number>()
+  if (!reduceMotion && container) {
+    container
+      .querySelectorAll<HTMLElement>('.note-row[data-note-id]')
+      .forEach((row) => {
+        rowsBefore.set(Number(row.dataset.noteId), row.getBoundingClientRect().top)
+      })
+  }
+
+  await action()
+  await nextTick()
+
+  if (reduceMotion || !container) {
+    return
+  }
+
+  container
+    .querySelectorAll<HTMLElement>('.note-row[data-note-id]')
+    .forEach((row) => {
+      const id = Number(row.dataset.noteId)
+      const prevTop = rowsBefore.get(id)
+      if (prevTop === undefined) {
+        return
+      }
+      const deltaY = prevTop - row.getBoundingClientRect().top
+      if (Math.abs(deltaY) < 1) {
+        return
+      }
+      if (id === pinId) {
+        // 被置顶的行滑过其他行时保持在上层
+        row.style.position = 'relative'
+        row.style.zIndex = '1'
+      }
+      // 临时关闭过渡，避免与位移动画叠加
+      row.style.transition = 'none'
+      const animation = row.animate(
+        [{ transform: `translateY(${deltaY}px)` }, { transform: 'none' }],
+        { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      )
+      animation.finished
+        .catch(() => {})
+        .finally(() => {
+          row.style.transition = ''
+        })
+    })
+}
+
 /// 切换临时便签置顶
 async function toggleTempPin(note: TempNote) {
   try {
-    await store.toggleTempPin(note.id, !note.pinned)
+    await animatePinMove(tempListEl.value, note.id, () =>
+      store.toggleTempPin(note.id, !note.pinned),
+    )
   } catch (error) {
     showError(t('置顶临时便签失败', 'Failed to pin temporary note'), error)
   }
@@ -279,7 +339,9 @@ async function toggleTempPin(note: TempNote) {
 /// 切换永久便签置顶
 async function togglePermanentPin(note: Note) {
   try {
-    await store.togglePermanentPin(note.id, !note.pinned)
+    await animatePinMove(permListEl.value, note.id, () =>
+      store.togglePermanentPin(note.id, !note.pinned),
+    )
   } catch (error) {
     showError(t('置顶便签失败', 'Failed to pin note'), error)
   }
@@ -944,6 +1006,8 @@ async function pushToClipboard() {
       clipboardPushed.value = false
       clipboardPushedTimer = -1
     }, 1500)
+    // 跳到剪贴板页并高亮刚推入的条目
+    uiStore.requestClipboardJump()
   } catch (error) {
     showError(t('推入剪贴板失败', 'Failed to push to clipboard'), error)
   } finally {
@@ -1536,14 +1600,23 @@ onUnmounted(() => {
             {{ t('取消', 'Cancel') }}
           </button>
         </div>
-        <div class="panel-list">
-          <div
-            v-for="group in tempGroups"
-            :key="group.key"
-            class="note-group"
+        <div
+          ref="tempListEl"
+          class="panel-list"
+        >
+          <TransitionGroup
+            tag="div"
+            name="note-row"
+            class="note-rows"
+            appear
           >
+            <template
+              v-for="group in tempGroups"
+              :key="group.key"
+            >
             <div
               v-if="group.key !== '__none__' || tempGroups.length > 1"
+              :key="`header-${group.key}`"
               class="note-group-header"
             >
               <span class="note-group-title">{{ group.label }}</span>
@@ -1553,6 +1626,7 @@ onUnmounted(() => {
               v-for="note in group.notes"
               :key="note.id"
               class="note-row"
+              :data-note-id="note.id"
               :class="{ active: kind === 'temp' && note.id === selectedId, expired: isExpired(note) }"
             >
               <input
@@ -1625,7 +1699,8 @@ onUnmounted(() => {
                 {{ t('升华', 'Promote') }}
               </button>
             </div>
-          </div>
+            </template>
+          </TransitionGroup>
           <p
             v-if="tempNotes.length === 0"
             class="panel-empty"
@@ -1684,14 +1759,23 @@ onUnmounted(() => {
             {{ t('取消', 'Cancel') }}
           </button>
         </div>
-        <div class="panel-list">
-          <div
-            v-for="group in permanentGroups"
-            :key="group.key"
-            class="note-group"
+        <div
+          ref="permListEl"
+          class="panel-list"
+        >
+          <TransitionGroup
+            tag="div"
+            name="note-row"
+            class="note-rows"
+            appear
           >
+            <template
+              v-for="group in permanentGroups"
+              :key="group.key"
+            >
             <div
               v-if="group.key !== '__none__' || permanentGroups.length > 1"
+              :key="`header-${group.key}`"
               class="note-group-header"
             >
               <span class="note-group-title">{{ group.label }}</span>
@@ -1701,6 +1785,7 @@ onUnmounted(() => {
               v-for="note in group.notes"
               :key="note.id"
               class="note-row"
+              :data-note-id="note.id"
               :class="{ active: kind === 'permanent' && note.id === selectedId }"
             >
               <input
@@ -1758,7 +1843,8 @@ onUnmounted(() => {
                 </svg>
               </button>
             </div>
-          </div>
+            </template>
+          </TransitionGroup>
           <p
             v-if="permanentNotes.length === 0"
             class="panel-empty"
@@ -2068,6 +2154,7 @@ onUnmounted(() => {
       />
     </div>
 
+    <Transition name="ai-dialog">
     <div
       v-if="aiOpen"
       class="ai-overlay"
@@ -2249,6 +2336,7 @@ onUnmounted(() => {
         </footer>
       </div>
     </div>
+    </Transition>
   </section>
 </template>
 
@@ -2375,6 +2463,7 @@ onUnmounted(() => {
   background: var(--surface);
   color: var(--text-secondary);
   font-size: 10.5px;
+  animation: slide-down-in 0.16s ease both;
 }
 
 .panel-confirm span {
@@ -2402,24 +2491,20 @@ onUnmounted(() => {
   overflow-y: auto;
 }
 
-.note-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.note-group + .note-group {
-  margin-top: 7px;
-}
-
 .note-group-header {
   display: flex;
   align-items: center;
   gap: 5px;
+  margin-top: 7px;
   padding: 2px 4px 1px;
   color: var(--text-muted);
   font-size: 10px;
   letter-spacing: 0.03em;
+}
+
+/* 第一个分组标题不需要额外上间距 */
+.note-rows > .note-group-header:first-child {
+  margin-top: 0;
 }
 
 .note-group-title {
@@ -2444,6 +2529,57 @@ onUnmounted(() => {
   padding: 2px 4px;
   border-radius: 8px;
   transition: background-color 0.15s ease;
+}
+
+/* 便签行的入场、离场与重排（TransitionGroup） */
+.note-row-enter-from {
+  opacity: 0;
+  transform: translateY(3px);
+}
+
+.note-row-enter-active {
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s ease;
+}
+
+/* 删除时脱离文档流，其余行立即平滑补位 */
+.note-row-leave-active {
+  position: absolute;
+  left: 0;
+  right: 0;
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s ease;
+}
+
+.note-row-leave-to {
+  opacity: 0;
+  transform: translateX(-14px);
+}
+
+.note-row-move {
+  transition: transform 0.2s ease;
+}
+
+.note-rows {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .note-row-enter-active,
+  .note-row-leave-active,
+  .note-row-move,
+  .ai-dialog-enter-active,
+  .ai-dialog-leave-active,
+  .ai-dialog-enter-active .ai-card,
+  .ai-dialog-leave-active .ai-card {
+    transition: none;
+  }
 }
 
 .note-row:hover {
@@ -2829,6 +2965,17 @@ onUnmounted(() => {
   font-size: 11px;
 }
 
+.delete-btn {
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    transform 0.12s ease;
+}
+
+.delete-btn:active {
+  transform: scale(0.86);
+}
+
 .delete-btn:hover {
   color: #c05b5b;
 }
@@ -2843,6 +2990,7 @@ onUnmounted(() => {
   background: var(--surface);
   color: var(--text-secondary);
   font-size: 11.5px;
+  animation: slide-down-in 0.16s ease both;
 }
 
 .delete-confirm span {
@@ -2885,6 +3033,7 @@ onUnmounted(() => {
   padding: 5px 8px 5px 12px;
   color: #c46a6a;
   font-size: 11.5px;
+  animation: slide-down-in 0.16s ease both;
 }
 
 .error-text {
@@ -3097,6 +3246,30 @@ onUnmounted(() => {
   background: rgba(12, 12, 20, 0.28);
   backdrop-filter: blur(2px);
   -webkit-backdrop-filter: blur(2px);
+}
+
+/* AI 整理弹窗：进入与关闭都做淡入淡出 + 卡片轻微缩放 */
+.ai-dialog-enter-active,
+.ai-dialog-leave-active {
+  transition: opacity 0.16s ease;
+}
+
+.ai-dialog-enter-from,
+.ai-dialog-leave-to {
+  opacity: 0;
+}
+
+.ai-dialog-enter-active .ai-card,
+.ai-dialog-leave-active .ai-card {
+  transition:
+    opacity 0.18s ease,
+    transform 0.18s ease;
+}
+
+.ai-dialog-enter-from .ai-card,
+.ai-dialog-leave-to .ai-card {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.97);
 }
 
 .ai-card {

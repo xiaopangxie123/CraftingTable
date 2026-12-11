@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import { clearClipboard, copyClipboard, listClipboard } from '../../lib/api'
 import { t } from '../../lib/i18n'
@@ -83,13 +83,13 @@ function clearSelection() {
   selectedId.value = null
 }
 
-function markSelected(id: number) {
+function markSelected(id: number, hold = 1500) {
   clearSelection()
   selectedId.value = id
   selectTimer = window.setTimeout(() => {
     selectedId.value = null
     selectTimer = -1
-  }, 1500)
+  }, hold)
 }
 
 async function copyItem(item: ClipItem) {
@@ -155,12 +155,34 @@ async function confirmClearAction() {
 }
 
 onMounted(async () => {
-  void loadClipboard()
+  // 从便签「推入剪贴板」跳转过来时，刷新并高亮最新条目
+  const jumpedIn = uiStore.consumeClipboardPulse()
+  await loadClipboard()
+  if (jumpedIn) {
+    const newest = items.value[0]
+    if (newest) {
+      markSelected(newest.id, 2400)
+    }
+  }
 
   unlistenClipboardUpdated = await listen('clipboard-updated', () => {
     void loadClipboard()
   })
 })
+
+watch(
+  () => uiStore.clipboardPulse,
+  async () => {
+    if (!uiStore.consumeClipboardPulse()) {
+      return
+    }
+    await loadClipboard()
+    const newest = items.value[0]
+    if (newest) {
+      markSelected(newest.id, 2400)
+    }
+  },
+)
 
 onUnmounted(() => {
   unlistenClipboardUpdated()
@@ -371,6 +393,7 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--divider);
   color: #c46a6a;
   font-size: 11.5px;
+  animation: slide-down-in 0.16s ease both;
 }
 
 .error-text {
@@ -423,6 +446,7 @@ onUnmounted(() => {
   transition:
     background-color 0.15s ease,
     border-color 0.15s ease;
+  animation: fade-row-in 0.16s ease both;
 }
 
 .clip-item:hover {
@@ -542,6 +566,7 @@ onUnmounted(() => {
   background: rgba(12, 12, 20, 0.24);
   backdrop-filter: blur(2px);
   -webkit-backdrop-filter: blur(2px);
+  animation: overlay-fade-in 0.16s ease both;
 }
 
 .clear-card {
@@ -552,6 +577,7 @@ onUnmounted(() => {
   border-radius: 12px;
   background: var(--panel-bg);
   box-shadow: var(--shadow);
+  animation: dialog-pop-in 0.18s ease both;
 }
 
 .clear-title {
