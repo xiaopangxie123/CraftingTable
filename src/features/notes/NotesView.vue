@@ -659,6 +659,40 @@ function toggleTempCheck(id: number) {
   }
 }
 
+/// 临时便签是否已全选
+const allTempsChecked = computed(
+  () =>
+    tempNotes.value.length > 0 &&
+    checkedTempIds.value.length === tempNotes.value.length,
+)
+
+/// 永久便签是否已全选
+const allPermanentsChecked = computed(
+  () =>
+    permanentNotes.value.length > 0 &&
+    checkedPermanentIds.value.length === permanentNotes.value.length,
+)
+
+/// 全选 / 取消全选临时便签
+function toggleSelectAllTemps() {
+  checkedTempIds.value = allTempsChecked.value
+    ? []
+    : tempNotes.value.map((note) => note.id)
+  if (checkedTempIds.value.length === 0) {
+    confirmTempBatchDelete.value = false
+  }
+}
+
+/// 全选 / 取消全选永久便签
+function toggleSelectAllPermanents() {
+  checkedPermanentIds.value = allPermanentsChecked.value
+    ? []
+    : permanentNotes.value.map((note) => note.id)
+  if (checkedPermanentIds.value.length === 0) {
+    confirmBatchDelete.value = false
+  }
+}
+
 function togglePermanentCheck(id: number) {
   checkedPermanentIds.value = checkedPermanentIds.value.includes(id)
     ? checkedPermanentIds.value.filter((item) => item !== id)
@@ -1430,6 +1464,17 @@ onUnmounted(() => {
           </span>
           <div class="panel-actions">
             <button
+              v-if="checkedTempIds.length > 0"
+              type="button"
+              class="panel-action"
+              :title="allTempsChecked
+                ? t('取消全选临时便签', 'Clear temporary selection')
+                : t('全选临时便签', 'Select all temporary notes')"
+              @click="toggleSelectAllTemps"
+            >
+              {{ allTempsChecked ? t('取消全选', 'Clear') : t('全选', 'All') }}
+            </button>
+            <button
               v-if="checkedTempIds.length === 0"
               type="button"
               class="panel-action"
@@ -1597,6 +1642,17 @@ onUnmounted(() => {
             <span class="panel-count">{{ permanentNotes.length }}</span>
           </span>
           <div class="panel-actions">
+            <button
+              v-if="checkedPermanentIds.length > 0"
+              type="button"
+              class="panel-action"
+              :title="allPermanentsChecked
+                ? t('取消全选永久便签', 'Clear permanent selection')
+                : t('全选永久便签', 'Select all permanent notes')"
+              @click="toggleSelectAllPermanents"
+            >
+              {{ allPermanentsChecked ? t('取消全选', 'Clear') : t('全选', 'All') }}
+            </button>
             <button
               v-if="checkedPermanentIds.length > 0"
               type="button"
@@ -2240,9 +2296,12 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-secondary);
   font-size: 11.5px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .panel-count {
@@ -2256,6 +2315,7 @@ onUnmounted(() => {
 
 .panel-actions {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 4px;
 }
@@ -2268,6 +2328,7 @@ onUnmounted(() => {
   background: transparent;
   color: var(--text-secondary);
   font-size: 10.5px;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     background-color 0.15s ease,
