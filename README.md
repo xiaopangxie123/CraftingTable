@@ -94,7 +94,7 @@ CraftingTable 的定位是：**防打断、免复制、无缝衔接跨软件操�
 - [剪贴板历史](https://github.com/xiaopangxie123/CraftingTable/wiki/Feature-Clipboard)
 - [自定义功能与宏](https://github.com/xiaopangxie123/CraftingTable/wiki/Feature-Actions)
 - [AI 整理](https://github.com/xiaopangxie123/CraftingTable/wiki/Feature-AI)
-- [局域网分享](https://github.com/xiaopangxie123/CraftingTable/wiki/Feature-Share)
+- [文件分享](https://github.com/xiaopangxie123/CraftingTable/wiki/Feature-Share)
 - [关机保护、习惯统计与设置](https://github.com/xiaopangxie123/CraftingTable/wiki/Feature-System)
 
 **开发者**

@@ -337,7 +337,18 @@ pub fn save_setting(
                 return Err(format!("设置项 {key} 只能是 true 或 false"));
             }
         }
-        "ai_endpoint" | "ocr_endpoint" | "share_tunnel_url" => {
+        "share_tunnel_url" => {
+            if value.chars().count() > 512 {
+                return Err("设置项 share_tunnel_url 长度不能超过 512 个字符".to_string());
+            }
+            let trimmed = value.trim();
+            if !trimmed.is_empty()
+                && !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+            {
+                return Err("公网地址必须以 http:// 或 https:// 开头".to_string());
+            }
+        }
+        "ai_endpoint" | "ocr_endpoint" => {
             if value.chars().count() > 512 {
                 return Err(format!("设置项 {key} 长度不能超过 512 个字符"));
             }

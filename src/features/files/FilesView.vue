@@ -705,8 +705,8 @@ onUnmounted(() => {
           :class="{ active: shareInfo && sharedFileCount > 0 }"
           :disabled="busy"
           :title="t(
-            '通过局域网分享选中的文件（下载次数与有效期可在设置中配置）',
-            'Share selected files over LAN (download limit and validity are configurable in settings)',
+            '通过链接分享选中的文件（公网地址、下载次数与有效期可在设置中配置）',
+            'Share selected files via link (public address, download limit and validity are configurable in settings)',
           )"
           @click="openShare"
         >
@@ -871,7 +871,7 @@ onUnmounted(() => {
         <span
           v-if="isFileSharing(file)"
           class="file-sharing"
-          :title="t('正在通过局域网分享', 'Sharing over LAN')"
+          :title="t('正在分享文件', 'Sharing file')"
         >{{ t('分享中', 'Sharing') }}</span>
         <span class="file-time">{{ formatCreatedAt(file.createdAt) }}</span>
         <button
@@ -1120,10 +1120,10 @@ onUnmounted(() => {
         class="share-card"
         role="dialog"
         aria-modal="true"
-        :aria-label="t('局域网分享', 'LAN sharing')"
+        :aria-label="t('文件分享', 'File sharing')"
       >
         <p class="clear-title">
-          {{ t('局域网分享', 'LAN sharing') }}
+          {{ t('文件分享', 'File sharing') }}
         </p>
 
         <p
@@ -1193,8 +1193,8 @@ onUnmounted(() => {
           </p>
           <p class="clear-hint">
             {{ t(
-              '{mode}；文件只在本机与局域网内传输。',
-              '{mode}; files are transferred only between this device and your LAN.',
+              '{mode}；文件由本机直接提供下载。',
+              '{mode}; files are served directly from this device.',
               {
                 mode: shareInfo.oneTime
                   ? t('每个链接仅能下载一次', 'each link can be downloaded once')

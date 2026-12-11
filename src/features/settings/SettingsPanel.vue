@@ -1353,18 +1353,19 @@ async function onShareTunnelChange(event: Event) {
 }
 
 async function commitShareTunnelUrl() {
-  const trimmed = shareTunnelUrl.value.trim()
+  // 去掉末尾斜杠，避免生成 //s/ 这类重复分隔符
+  const trimmed = shareTunnelUrl.value.trim().replace(/\/+$/, '')
   if (trimmed === settingsStore.settings.shareTunnelUrl) {
     shareTunnelUrl.value = trimmed
     return
   }
-  await persistShareSetting(
+  const saved = await persistShareSetting(
     'share_tunnel_url',
     trimmed,
     () => settingsStore.updateLocal({ shareTunnelUrl: trimmed }),
-    t('保存隧道地址失败', 'Failed to save tunnel address'),
+    t('保存公网地址失败', 'Failed to save public address'),
   )
-  shareTunnelUrl.value = trimmed
+  shareTunnelUrl.value = saved ? trimmed : settingsStore.settings.shareTunnelUrl
 }
 
 /* ---------- 使用习惯 ---------- */
@@ -2555,7 +2556,7 @@ async function confirmClearHabitStats() {
           class="settings-section"
         >
           <h3 class="settings-section-title">
-            {{ t('局域网共享', 'LAN sharing') }}
+            {{ t('文件分享', 'File sharing') }}
           </h3>
           <div class="settings-row">
             <label
@@ -2632,7 +2633,7 @@ async function confirmClearHabitStats() {
               class="settings-label"
               for="share-tunnel"
             >
-              {{ t('公网隧道', 'Public tunnel') }}
+              {{ t('公网分享', 'Public sharing') }}
             </label>
             <input
               id="share-tunnel"
@@ -2648,14 +2649,19 @@ async function confirmClearHabitStats() {
               class="settings-label"
               for="share-tunnel-url"
             >
-              {{ t('隧道地址', 'Tunnel URL') }}
+              {{ t('公网地址', 'Public address') }}
             </label>
             <input
               id="share-tunnel-url"
               v-model="shareTunnelUrl"
               class="text-input"
               type="url"
-              :placeholder="t('仅保存，不发起连接', 'Saved only, no connection')"
+              :placeholder="
+                t(
+                  'https://example.com 或 https://example.com:8787',
+                  'https://example.com or https://example.com:8787',
+                )
+              "
               :disabled="savingShare"
               @change="commitShareTunnelUrl"
               @blur="commitShareTunnelUrl"
@@ -2672,18 +2678,31 @@ async function confirmClearHabitStats() {
               settingsStore.settings.shareTunnelEnabled
                 ? settingsStore.settings.shareTunnelUrl
                   ? t(
-                      '公网隧道：未启用（P1 仅保存配置）',
-                      'Public tunnel: not enabled (config only in P1)',
+                      '公网分享：{url}',
+                      'Public sharing: {url}',
+                      { url: settingsStore.settings.shareTunnelUrl },
                     )
-                  : t('公网隧道：未配置', 'Public tunnel: not configured')
-                : t('仅局域网（未启用公网隧道）', 'LAN only (public tunnel off)')
+                  : t(
+                      '公网分享：未填写公网地址，分享链接仍使用局域网地址',
+                      'Public sharing: no public address set, links still use the LAN address',
+                    )
+                : t('仅局域网（未启用公网分享）', 'LAN only (public sharing off)')
             }}
           </p>
           <p class="settings-hint">
             {{
               t(
-                '修改端口或有效期后，需要停止并重新开始分享才会生效。',
-                'After changing the port or expiry, stop and restart sharing for the change to take effect.',
+                '软件不内置内网穿透：请自行通过公网 IP + 端口转发，或使用第三方隧道工具把本机端口 {port} 映射到公网，再填写对应的公网地址。',
+                'No built-in tunneling: forward local port {port} via a public IP/port forwarding or a third-party tunnel, then enter the matching public address here.',
+                { port: String(settingsStore.settings.sharePort) },
+              )
+            }}
+          </p>
+          <p class="settings-hint">
+            {{
+              t(
+                '修改端口、公网地址或有效期后，需要停止并重新开始分享才会生效。',
+                'After changing the port, public address, or expiry, stop and restart sharing for the change to take effect.',
               )
             }}
           </p>
