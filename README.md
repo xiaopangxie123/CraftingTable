@@ -2,11 +2,15 @@
 
 常驻后台的 Windows 桌面「临时工作台」。把临时便签、文件中转、剪贴板历史、自定义功能和局域网分享收进同一个轻量面板：一次快捷键或一次拖拽即可呼出，用完即走，需要长期保留时再显式保存。
 
+![CraftingTable 主界面](./screenshots/main-window.png)
+
 - 当前版本：**1.2.0**
 - [下载最新版本](https://github.com/xiaopangxie123/CraftingTable/releases)
 - [使用文档（Wiki）](https://github.com/xiaopangxie123/CraftingTable/wiki)
 - [更新日志](./CHANGELOG.md)
 - 平台：Windows 10 1809+ / Windows 11
+
+> **关于维护**：作者学业繁忙，本项目随缘更新。开发过程使用 AI Coding，欢迎提交 Issue / PR，也欢迎 AI 参与贡献。
 
 ## 设计理念
 
