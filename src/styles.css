@@ -579,9 +579,12 @@ button {
 }
 
 .settings-label {
-  flex: 0 0 auto;
+  /* 英文长标签允许收缩换行，避免被右侧滑块覆盖 */
+  flex: 0 1 auto;
+  min-width: 0;
   color: var(--text-secondary);
   font-size: 12px;
+  line-height: 1.4;
 }
 
 .shortcut-display {
