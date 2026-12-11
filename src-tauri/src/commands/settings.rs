@@ -174,6 +174,7 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
     let ai_endpoint = read_text_setting(&conn, "ai_endpoint", &defaults.ai_endpoint, 512)?;
     let ai_model = read_text_setting(&conn, "ai_model", &defaults.ai_model, 128)?;
     let ai_api_key = read_text_setting(&conn, "ai_api_key", &defaults.ai_api_key, 512)?;
+    let ai_ttl_enabled = read_bool_setting(&conn, "ai_ttl_enabled", defaults.ai_ttl_enabled)?;
     let ocr_enabled = read_bool_setting(&conn, "ocr_enabled", defaults.ocr_enabled)?;
     let ocr_endpoint = read_text_setting(&conn, "ocr_endpoint", &defaults.ocr_endpoint, 512)?;
     let ocr_model = read_text_setting(&conn, "ocr_model", &defaults.ocr_model, 128)?;
@@ -263,6 +264,7 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         ai_endpoint,
         ai_model,
         ai_api_key,
+        ai_ttl_enabled,
         ocr_enabled,
         ocr_endpoint,
         ocr_model,
@@ -326,6 +328,7 @@ pub fn save_setting(
             }
         }
         "ai_enabled"
+        | "ai_ttl_enabled"
         | "ocr_enabled"
         | "share_tunnel_enabled"
         | "share_one_time"

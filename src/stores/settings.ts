@@ -16,6 +16,7 @@ const DEFAULT_SETTINGS: Settings = {
   aiEndpoint: '',
   aiModel: '',
   aiApiKey: '',
+  aiTtlEnabled: false,
   ocrEnabled: false,
   ocrEndpoint: '',
   ocrModel: '',

@@ -28,6 +28,8 @@ const CONTINUE_SYSTEM_PROMPT: &str =
     "你是中文写作助手，只输出需要追加的新内容，不要解释、不要重复原文、不要使用 Markdown 代码块。";
 const POLISH_SYSTEM_PROMPT: &str =
     "你是中文写作助手，只输出润色后的完整正文，保持原意与结构，不要解释、不要使用 Markdown 代码块。";
+const TTL_SYSTEM_PROMPT: &str =
+    "你是时间解析助手，只输出 JSON，不要输出解释或 Markdown 代码块。";
 /// 续写 / 润色的正文长度上限，避免提示词过长
 const MAX_REWRITE_CHARS: usize = 6000;
 
@@ -1000,6 +1002,8 @@ pub fn ai_apply_merge(
                 content,
                 tags,
                 category,
+                ttl_hours: None,
+                expires_at: None,
                 created_at: now,
                 updated_at: now,
             });
@@ -1090,4 +1094,56 @@ pub async fn ai_polish_note(content: String, state: State<'_, AppState>) -> Resu
     );
     let reply = chat_completion(&config, POLISH_SYSTEM_PROMPT, &prompt).await?;
     finish_rewrite(reply)
+}
+
+/// AI 解析临时便签正文中的时间信息，换算为建议的停留小时数；没写时间时返回 None
+#[tauri::command]
+pub async fn ai_suggest_ttl(
+    content: String,
+    now: String,
+    state: State<'_, AppState>,
+) -> Result<Option<i64>, String> {
+    let source = content.trim();
+    if source.chars().count() < 4 {
+        return Ok(None);
+    }
+
+    let config = load_ai_config(&state, true)?;
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "数据库连接锁不可用".to_string())?;
+        let enabled = read_setting(&conn, "ai_ttl_enabled")
+            .map(|value| value == "true")
+            .unwrap_or(false);
+        if !enabled {
+            return Err("AI 停留时间推荐未开启".to_string());
+        }
+    }
+
+    let now = truncate_chars(now.trim(), 40);
+    let source = truncate_chars(source, 2000);
+    let prompt = format!(
+        "当前时间是 {now}。请从下面的临时便签里找出用户写出的时间信息（如「1小时后」「今晚 8 点」\
+         「明天上午」「下周一」「三天内」），换算成从现在起还有多少小时，用作这条便签的到期时间。规则：\
+         1. 只依据正文中明确出现的时间，不要估算任务本身需要多久；\
+         2. 相对时间按上面给出的当前时间计算；\
+         3. 「改天」「有空再说」「长期保留」这类没有具体时间的说法视为没有时间信息；\
+         4. 正文里出现多个互不相同的时间（如同时提到「1 点」和「3 点」、「明天」和「下周」），\
+         无法确定该用哪个时不要给建议，返回 null；同一个时间点的不同表述（如「明天下午 2 点」）仍算一个时间；\
+         5. 结果四舍五入到整小时，最少 1 小时、最多 720 小时，超出范围视为没有时间信息。\
+         只输出 JSON：{{\"hours\": 1}} 或 {{\"hours\": null}}。\n\n{source}"
+    );
+    let reply = chat_completion(&config, TTL_SYSTEM_PROMPT, &prompt).await?;
+    let value = extract_json(&reply)?;
+    let hours = match value.get("hours") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => value
+            .as_i64()
+            .or_else(|| value.as_f64().map(|number| number.round() as i64))
+            .or_else(|| value.as_str().and_then(|text| text.trim().parse::<i64>().ok())),
+    };
+
+    Ok(hours.map(|value| value.clamp(1, 720)))
 }

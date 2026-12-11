@@ -22,6 +22,10 @@ pub struct TempNote {
     pub content: String,
     pub tags: Vec<String>,
     pub category: String,
+    /// 预计停留小时数；None 表示不限
+    pub ttl_hours: Option<i64>,
+    /// 到期时间（Unix 毫秒）；None 表示不限
+    pub expires_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -66,6 +70,8 @@ pub struct Settings {
     pub ai_endpoint: String,
     pub ai_model: String,
     pub ai_api_key: String,
+    /// AI 判断临时便签停留时间（手动开启，会产生额外 Token 消耗）
+    pub ai_ttl_enabled: bool,
     /// 云端 OCR 开关
     pub ocr_enabled: bool,
     /// OCR 视觉模型接口地址（OpenAI 兼容）
@@ -122,6 +128,7 @@ impl Default for Settings {
             ai_endpoint: String::new(),
             ai_model: String::new(),
             ai_api_key: String::new(),
+            ai_ttl_enabled: false,
             ocr_enabled: false,
             ocr_endpoint: String::new(),
             ocr_model: String::new(),

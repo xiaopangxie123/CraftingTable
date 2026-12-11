@@ -361,6 +361,28 @@ export function pushClipboardText(text: string): Promise<void> {
   return invokeCommand<void>('push_clipboard_text', { text })
 }
 
+/// 设置临时便签停留时间；hours 为 null 表示不限
+export function setTempNoteTtl(
+  id: number,
+  hours: number | null,
+): Promise<TempNote> {
+  return invokeCommand<TempNote>('set_temp_note_ttl', { id, hours })
+}
+
+/// 给模型参考的本地当前时间（如 2026-12-11 20:15）
+function localDateTimeText(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+/// AI 解析临时便签正文里的时间信息，换算为建议的停留小时数；返回 null 表示正文没写时间
+export function aiSuggestTtl(content: string): Promise<number | null> {
+  return invokeCommand<number | null>('ai_suggest_ttl', {
+    content,
+    now: localDateTimeText(new Date()),
+  })
+}
+
 /// 记录一次本地习惯事件；detail 仅存放非敏感摘要（如导出目录）
 export function recordHabitEvent(
   feature: string,

@@ -758,6 +758,35 @@ async function onAiEnabledChange(event: Event) {
   }
 }
 
+/// 切换 AI 停留时间推荐（手动开启，消耗 Token）
+async function onAiTtlChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.aiTtlEnabled
+  if (next === current) {
+    return
+  }
+
+  savingAi.value = true
+  try {
+    await saveSetting('ai_ttl_enabled', next ? 'true' : 'false')
+    settingsStore.updateLocal({ aiTtlEnabled: next })
+    aiError.value = ''
+  } catch (error) {
+    input.checked = current
+    aiError.value = errorText(
+      error,
+      t(
+        '保存停留时间推荐开关失败',
+        'Failed to save TTL suggestion toggle',
+      ),
+    )
+    console.warn('[settings] 保存停留时间推荐开关失败', error)
+  } finally {
+    savingAi.value = false
+  }
+}
+
 /// 先落盘当前输入，再用最新配置测试连接
 async function testAiConnection() {
   if (testingAi.value) {
@@ -2093,6 +2122,30 @@ async function confirmClearHabitStats() {
               @blur="commitAiApiKey"
             >
           </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="ai-ttl-enabled"
+            >
+              {{ t('AI 识别停留时间', 'AI TTL parsing') }}
+            </label>
+            <input
+              id="ai-ttl-enabled"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.aiTtlEnabled"
+              :disabled="savingAi"
+              @change="onAiTtlChange"
+            >
+          </div>
+          <p class="settings-hint">
+            {{
+              t(
+                '临时便签停止修改 3 秒后，从正文里识别你写的时间（如「1 小时后」「今晚 8 点」）并给出停留时长建议，不会自动设置；会产生额外 Token 消耗。',
+                'After you stop editing a temporary note for 3 seconds, the time you wrote (e.g. "in 1 hour", "tonight 8pm") is parsed into a suggested keep time. Never applied automatically; uses extra tokens.',
+              )
+            }}
+          </p>
           <div class="settings-row">
             <span class="settings-label">{{ t('连接测试', 'Connection test') }}</span>
             <button

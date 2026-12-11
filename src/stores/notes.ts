@@ -9,6 +9,7 @@ import {
   listTempNotes,
   promoteTempNotes,
   saveNote,
+  setTempNoteTtl,
   updateTempNote,
 } from '../lib/api'
 import type { Note, TempNote } from '../lib/types'
@@ -63,6 +64,15 @@ export const useNotesStore = defineStore('notes', {
     async removeTemp(id: number) {
       await deleteTempNote(id)
       this.temp = this.temp.filter((note) => note.id !== id)
+    },
+
+    /// 设置临时便签停留时间；null 表示不限
+    async setTempTtl(id: number, hours: number | null): Promise<TempNote> {
+      const note = await setTempNoteTtl(id, hours)
+      this.temp = sortTemp(
+        this.temp.map((item) => (item.id === id ? note : item)),
+      )
+      return note
     },
 
     /// 批量删除临时便签：只改内存，成功后同步本地列表

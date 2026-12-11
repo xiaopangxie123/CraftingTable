@@ -43,6 +43,10 @@ export interface TempNote {
   content: string
   tags: string[]
   category: string
+  /// 预计停留小时数；null 表示不限
+  ttlHours: number | null
+  /// 到期时间（毫秒时间戳）；null 表示不限
+  expiresAt: number | null
   createdAt: number
   updatedAt: number
 }
@@ -195,6 +199,8 @@ export interface Settings {
   aiEndpoint: string
   aiModel: string
   aiApiKey: string
+  /// AI 判断临时便签停留时间（手动开启，消耗 Token）
+  aiTtlEnabled: boolean
   /// 云端 OCR 开关
   ocrEnabled: boolean
   /// OCR 视觉模型接口地址（OpenAI 兼容）

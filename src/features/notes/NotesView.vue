@@ -18,6 +18,7 @@ import {
   aiContinueNote,
   aiPolishNote,
   aiSuggestNotes,
+  aiSuggestTtl,
   exportNoteMarkdown,
   ocrImage,
   pushClipboardText,
@@ -63,6 +64,18 @@ const pushingClipboard = ref(false)
 /// 推入成功后的短暂提示
 const clipboardPushed = ref(false)
 let clipboardPushedTimer = -1
+
+/* ---------- 临时便签停留时间（TTL） ---------- */
+/// 停留小时数输入，空字符串表示不限
+const ttlHoursInput = ref('')
+/// 当前时间刻度：定时刷新，让到期便签自动变灰
+const nowTick = ref(Date.now())
+/// AI 推荐的小时数与对应便签 id，防止串到其他便签
+const aiTtlSuggestion = ref<number | null>(null)
+const aiTtlNoteId = ref<number | null>(null)
+let ttlSuggestTimer = -1
+let ttlSuggesting = false
+let ttlClockTimer = -1
 /// 图片 OCR 进行中状态，避免重复触发
 const ocrLoading = ref(false)
 /// 多选升华：勾选的临时便签 id
@@ -327,6 +340,10 @@ async function flushSave() {
       title.value = saved.title
     }
     errorMessage.value = ''
+    if (currentKind === 'temp') {
+      // 内容稳定落盘后再等 3 秒，避免每次按键都消耗 Token
+      scheduleTtlSuggestion()
+    }
   } catch (error) {
     if (version !== saveVersion) {
       return
@@ -363,6 +380,13 @@ function loadEditor(note: Note | TempNote, noteKind: NoteKind) {
     note.title !== deriveTitle(note.content)
   content.value = note.content
   category.value = note.category ?? ''
+  // 只有临时便签有停留时间
+  ttlHoursInput.value =
+    noteKind === 'temp' && (note as TempNote).ttlHours !== null
+      ? String((note as TempNote).ttlHours)
+      : ''
+  cancelTtlSuggestion()
+  nowTick.value = Date.now()
   mode.value = 'edit'
   confirmDelete.value = false
   errorMessage.value = ''
@@ -458,7 +482,7 @@ async function recognizeImageToNote() {
     return
   }
 
-  let picked: string | null = null
+  let picked: string | null
   try {
     const selected = await open({
       multiple: false,
@@ -840,6 +864,176 @@ async function pushToClipboard() {
   }
 }
 
+/* ---------- 停留时间（TTL） ---------- */
+
+/// 到期判断：expiresAt 为空表示不限
+function isExpired(note: TempNote): boolean {
+  return note.expiresAt !== null && note.expiresAt <= nowTick.value
+}
+
+/// 当前选中的临时便签；仅便签页使用
+const selectedTempNote = computed<TempNote | null>(() => {
+  if (kind.value !== 'temp' || selectedId.value === null) {
+    return null
+  }
+  return store.temp.find((note) => note.id === selectedId.value) ?? null
+})
+
+const currentExpired = computed(() => {
+  const note = selectedTempNote.value
+  return (
+    note !== null &&
+    note.expiresAt !== null &&
+    note.expiresAt <= nowTick.value
+  )
+})
+
+/// 取消挂起的 AI 停留时间判断，并清空旧建议
+function cancelTtlSuggestion() {
+  if (ttlSuggestTimer !== -1) {
+    window.clearTimeout(ttlSuggestTimer)
+    ttlSuggestTimer = -1
+  }
+  aiTtlSuggestion.value = null
+  aiTtlNoteId.value = null
+}
+
+/// 设置停留时间；输入为空表示不限
+async function applyTtl() {
+  if (kind.value !== 'temp' || selectedId.value === null) {
+    return
+  }
+  const id = selectedId.value
+  const raw = ttlHoursInput.value.trim()
+  const current = selectedTempNote.value
+  const fallback =
+    current && current.ttlHours !== null ? String(current.ttlHours) : ''
+
+  let hours: number | null = null
+  if (raw !== '') {
+    const parsed = Number(raw)
+    if (
+      !Number.isFinite(parsed) ||
+      !Number.isInteger(parsed) ||
+      parsed < 1 ||
+      parsed > 720
+    ) {
+      showError(
+        t('设置停留时间失败', 'Failed to set keep time'),
+        new Error(
+          t(
+            '请输入 1–720 的整数小时',
+            'Enter a whole number between 1 and 720 hours',
+          ),
+        ),
+      )
+      ttlHoursInput.value = fallback
+      return
+    }
+    hours = parsed
+  }
+
+  try {
+    const saved = await store.setTempTtl(id, hours)
+    if (selectedId.value === id && kind.value === 'temp') {
+      ttlHoursInput.value =
+        saved.ttlHours !== null ? String(saved.ttlHours) : ''
+    }
+    cancelTtlSuggestion()
+    errorMessage.value = ''
+  } catch (error) {
+    ttlHoursInput.value = fallback
+    showError(t('设置停留时间失败', 'Failed to set keep time'), error)
+  }
+}
+
+/// 清空停留时间，恢复为不限
+function clearTtl() {
+  ttlHoursInput.value = ''
+  void applyTtl()
+}
+
+/// 最近一次请求过建议的「便签 + 正文」，避免同一内容重复消耗 Token
+let lastTtlRequestKey = ''
+
+/// 修改停止 3 秒后请 AI 从正文里解析时间，给出停留时长建议
+function scheduleTtlSuggestion() {
+  cancelTtlSuggestion()
+  if (!settingsStore.settings.aiEnabled || !settingsStore.settings.aiTtlEnabled) {
+    return
+  }
+  if (kind.value !== 'temp' || selectedId.value === null) {
+    return
+  }
+  const noteId = selectedId.value
+  const source = content.value
+  if (source.trim().length < 4) {
+    return
+  }
+  // 正文没变过就不再请求；改动后（包括已设置停留时间）重新识别一次
+  const requestKey = `${noteId}\u0000${source}`
+  if (requestKey === lastTtlRequestKey) {
+    return
+  }
+  ttlSuggestTimer = window.setTimeout(() => {
+    ttlSuggestTimer = -1
+    void requestTtlSuggestion(noteId, source, requestKey)
+  }, 3000)
+}
+
+/// 请求 AI 建议；仅在便签未切换、内容未变化且与当前停留时间不同时展示
+async function requestTtlSuggestion(
+  noteId: number,
+  source: string,
+  requestKey: string,
+) {
+  if (ttlSuggesting || kind.value !== 'temp' || selectedId.value !== noteId) {
+    return
+  }
+  ttlSuggesting = true
+  try {
+    const hours = await aiSuggestTtl(source)
+    lastTtlRequestKey = requestKey
+    const note = selectedTempNote.value
+    if (
+      hours !== null &&
+      kind.value === 'temp' &&
+      selectedId.value === noteId &&
+      content.value === source &&
+      note !== null &&
+      note.ttlHours !== hours
+    ) {
+      aiTtlSuggestion.value = hours
+      aiTtlNoteId.value = noteId
+    }
+  } catch (error) {
+    // Token 类辅助功能失败不打扰输入，只记录日志
+    console.warn('[notes] AI 停留时间推荐失败', error)
+  } finally {
+    ttlSuggesting = false
+  }
+}
+
+/// 采用 AI 建议的停留时间
+function applyAiTtl() {
+  if (aiTtlSuggestion.value === null || aiTtlNoteId.value !== selectedId.value) {
+    return
+  }
+  ttlHoursInput.value = String(aiTtlSuggestion.value)
+  void applyTtl()
+}
+
+function dismissAiTtl() {
+  cancelTtlSuggestion()
+}
+
+/// 升华当前选中的临时便签（到期提示用）
+function promoteSelected() {
+  if (kind.value === 'temp' && selectedId.value !== null) {
+    void promoteOne(selectedId.value)
+  }
+}
+
 /* ---------- AI 整理 ---------- */
 
 function tagKeyOf(item: AiTagSuggestion): string {
@@ -1105,6 +1299,10 @@ watch(previewHtml, () => {
 })
 
 onMounted(async () => {
+  // 每秒刷新时间刻度，让到期便签无需操作也能自动变灰
+  ttlClockTimer = window.setInterval(() => {
+    nowTick.value = Date.now()
+  }, 1_000)
   await loadNotes()
   applyPendingFocus()
 })
@@ -1119,6 +1317,8 @@ watch(
 )
 
 onActivated(() => {
+  // 切回便签页时刷新时间刻度，避免到期状态延迟显示
+  nowTick.value = Date.now()
   applyPendingFocus()
   if (mode.value === 'edit' && selectedId.value !== null) {
     void focusEditor()
@@ -1137,6 +1337,11 @@ onUnmounted(() => {
   if (clipboardPushedTimer !== -1) {
     window.clearTimeout(clipboardPushedTimer)
     clipboardPushedTimer = -1
+  }
+  cancelTtlSuggestion()
+  if (ttlClockTimer !== -1) {
+    window.clearInterval(ttlClockTimer)
+    ttlClockTimer = -1
   }
 })
 </script>
@@ -1230,7 +1435,7 @@ onUnmounted(() => {
               v-for="note in group.notes"
               :key="note.id"
               class="note-row"
-              :class="{ active: kind === 'temp' && note.id === selectedId }"
+              :class="{ active: kind === 'temp' && note.id === selectedId, expired: isExpired(note) }"
             >
               <input
                 class="note-check"
@@ -1259,7 +1464,13 @@ onUnmounted(() => {
                     class="note-tag"
                   >#{{ tag }}</span>
                 </span>
-                <span class="note-item-time">{{ formatUpdatedAt(note.updatedAt) }}</span>
+                <span class="note-item-time">
+                  <span
+                    v-if="isExpired(note)"
+                    class="note-ttl-badge"
+                  >{{ t('已到期', 'Expired') }}</span>
+                  {{ formatUpdatedAt(note.updatedAt) }}
+                </span>
               </button>
               <button
                 type="button"
@@ -1426,6 +1637,7 @@ onUnmounted(() => {
     <div
       v-else
       class="note-editor"
+      :class="{ expired: currentExpired }"
     >
       <header class="editor-header">
         <div class="editor-title-block">
@@ -1541,6 +1753,86 @@ onUnmounted(() => {
           </button>
         </div>
       </header>
+
+      <div
+        v-if="kind === 'temp'"
+        class="ttl-bar"
+        :class="{ expired: currentExpired }"
+      >
+        <span class="ttl-caption">{{ t('停留', 'Keep') }}</span>
+        <input
+          v-model="ttlHoursInput"
+          class="ttl-input"
+          type="number"
+          min="1"
+          max="720"
+          step="1"
+          :placeholder="t('不限', '∞')"
+          :aria-label="t('停留小时数', 'Keep hours')"
+          @change="applyTtl"
+          @blur="applyTtl"
+        >
+        <span class="ttl-unit">{{ t('小时', 'h') }}</span>
+        <button
+          v-if="ttlHoursInput"
+          type="button"
+          class="ttl-link"
+          @click="clearTtl"
+        >
+          {{ t('清除', 'Clear') }}
+        </button>
+        <span
+          v-if="aiTtlSuggestion !== null && aiTtlNoteId === selectedId"
+          class="ttl-ai"
+        >
+          {{
+            t('识别到 {hours} 小时', 'Found {hours}h', {
+              hours: aiTtlSuggestion,
+            })
+          }}
+          <button
+            type="button"
+            class="ttl-link"
+            @click="applyAiTtl"
+          >
+            {{ t('采用', 'Use') }}
+          </button>
+          <button
+            type="button"
+            class="ttl-link"
+            @click="dismissAiTtl"
+          >
+            {{ t('忽略', 'Ignore') }}
+          </button>
+        </span>
+        <span
+          v-if="currentExpired"
+          class="ttl-expired"
+        >
+          <span class="ttl-expired-label">{{ t('已到期', 'Expired') }}</span>
+          <button
+            type="button"
+            class="ttl-link"
+            @click="promoteSelected"
+          >
+            {{ t('升华', 'Promote') }}
+          </button>
+          <button
+            type="button"
+            class="ttl-link"
+            @click="exportSelected"
+          >
+            {{ t('另存为', 'Save as') }}
+          </button>
+          <button
+            type="button"
+            class="ttl-link danger"
+            @click="requestDelete"
+          >
+            {{ t('丢弃', 'Discard') }}
+          </button>
+        </span>
+      </div>
 
       <div
         v-if="confirmDelete"
@@ -2019,6 +2311,23 @@ onUnmounted(() => {
   font-size: 10px;
 }
 
+.note-row.expired .note-item-title {
+  color: var(--text-secondary);
+}
+
+.note-row.expired .note-item-time {
+  opacity: 0.75;
+}
+
+.note-ttl-badge {
+  margin-right: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--surface-active);
+  color: var(--text-secondary);
+  font-size: 9px;
+}
+
 .note-meta {
   display: flex;
   flex-wrap: wrap;
@@ -2113,6 +2422,85 @@ onUnmounted(() => {
   gap: 8px;
   padding: 8px 12px 7px;
   border-bottom: 1px solid var(--divider);
+}
+
+/* 临时便签停留时间条 */
+.ttl-bar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 14px;
+  border-bottom: 1px solid var(--divider);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+}
+
+.ttl-bar.expired {
+  background: var(--surface-hover);
+}
+
+.ttl-caption {
+  color: var(--text-muted);
+}
+
+.ttl-input {
+  width: 54px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 10.5px;
+}
+
+.ttl-unit {
+  color: var(--text-muted);
+}
+
+.ttl-link {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.ttl-link:hover {
+  text-decoration: underline;
+}
+
+.ttl-link.danger {
+  color: #c05b5b;
+}
+
+.ttl-ai {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+
+.ttl-expired {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.ttl-expired-label {
+  color: var(--text-muted);
+}
+
+.note-editor.expired .editor-title-input,
+.note-editor.expired .note-textarea,
+.note-editor.expired .markdown-body {
+  color: var(--text-secondary);
 }
 
 .editor-title-block {
