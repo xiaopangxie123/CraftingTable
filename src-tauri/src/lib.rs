@@ -200,6 +200,7 @@ pub fn run() {
             commands::ai::ai_apply_tags,
             commands::ai::ai_apply_categories,
             commands::ai::ai_apply_merge,
+            commands::ocr::ocr_image,
             commands::autostart::set_auto_start,
             commands::settings::get_settings,
             commands::settings::save_setting,

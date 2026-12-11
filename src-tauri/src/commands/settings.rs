@@ -174,6 +174,10 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
     let ai_endpoint = read_text_setting(&conn, "ai_endpoint", &defaults.ai_endpoint, 512)?;
     let ai_model = read_text_setting(&conn, "ai_model", &defaults.ai_model, 128)?;
     let ai_api_key = read_text_setting(&conn, "ai_api_key", &defaults.ai_api_key, 512)?;
+    let ocr_enabled = read_bool_setting(&conn, "ocr_enabled", defaults.ocr_enabled)?;
+    let ocr_endpoint = read_text_setting(&conn, "ocr_endpoint", &defaults.ocr_endpoint, 512)?;
+    let ocr_model = read_text_setting(&conn, "ocr_model", &defaults.ocr_model, 128)?;
+    let ocr_api_key = read_text_setting(&conn, "ocr_api_key", &defaults.ocr_api_key, 512)?;
     let share_port = read_int_setting(&conn, "share_port", defaults.share_port, 1024, 65535)?;
     let share_ttl_minutes = read_int_setting(
         &conn,
@@ -248,6 +252,10 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         ai_endpoint,
         ai_model,
         ai_api_key,
+        ocr_enabled,
+        ocr_endpoint,
+        ocr_model,
+        ocr_api_key,
         share_port,
         share_ttl_minutes,
         share_tunnel_enabled,
@@ -306,6 +314,7 @@ pub fn save_setting(
             }
         }
         "ai_enabled"
+        | "ocr_enabled"
         | "share_tunnel_enabled"
         | "share_one_time"
         | "share_permanent"
@@ -316,17 +325,17 @@ pub fn save_setting(
                 return Err(format!("设置项 {key} 只能是 true 或 false"));
             }
         }
-        "ai_endpoint" | "share_tunnel_url" => {
+        "ai_endpoint" | "ocr_endpoint" | "share_tunnel_url" => {
             if value.chars().count() > 512 {
                 return Err(format!("设置项 {key} 长度不能超过 512 个字符"));
             }
         }
-        "ai_model" => {
+        "ai_model" | "ocr_model" => {
             if value.chars().count() > 128 {
                 return Err("模型名称长度不能超过 128 个字符".to_string());
             }
         }
-        "ai_api_key" => {
+        "ai_api_key" | "ocr_api_key" => {
             if value.chars().count() > 512 {
                 return Err("API Key 长度不能超过 512 个字符".to_string());
             }

@@ -212,6 +212,11 @@ export function aiApplyMerge(
   })
 }
 
+/// 云端 OCR：识别本地图片中的文字，仅在用户显式触发时联网
+export function ocrImage(path: string): Promise<string> {
+  return invokeCommand<string>('ocr_image', { path })
+}
+
 /// 启动局域网分享；仅支持文件，文件夹会被跳过
 export function startShare(fileIds: number[], ttlMinutes?: number): Promise<ShareInfo> {
   return invokeCommand<ShareInfo>('start_share', {

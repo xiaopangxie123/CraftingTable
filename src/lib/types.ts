@@ -195,6 +195,12 @@ export interface Settings {
   aiEndpoint: string
   aiModel: string
   aiApiKey: string
+  /// 云端 OCR 开关
+  ocrEnabled: boolean
+  /// OCR 视觉模型接口地址（OpenAI 兼容）
+  ocrEndpoint: string
+  ocrModel: string
+  ocrApiKey: string
   sharePort: number
   shareTtlMinutes: number
   shareTunnelEnabled: boolean

@@ -66,6 +66,12 @@ pub struct Settings {
     pub ai_endpoint: String,
     pub ai_model: String,
     pub ai_api_key: String,
+    /// 云端 OCR 开关
+    pub ocr_enabled: bool,
+    /// OCR 视觉模型接口地址（OpenAI 兼容）
+    pub ocr_endpoint: String,
+    pub ocr_model: String,
+    pub ocr_api_key: String,
     pub share_port: i64,
     pub share_ttl_minutes: i64,
     pub share_tunnel_enabled: bool,
@@ -114,6 +120,10 @@ impl Default for Settings {
             ai_endpoint: String::new(),
             ai_model: String::new(),
             ai_api_key: String::new(),
+            ocr_enabled: false,
+            ocr_endpoint: String::new(),
+            ocr_model: String::new(),
+            ocr_api_key: String::new(),
             share_port: 8787,
             share_ttl_minutes: 30,
             share_tunnel_enabled: false,

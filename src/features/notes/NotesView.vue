@@ -9,7 +9,7 @@ import {
   ref,
   watch,
 } from 'vue'
-import { save as saveFileDialog } from '@tauri-apps/plugin-dialog'
+import { open, save as saveFileDialog } from '@tauri-apps/plugin-dialog'
 import { sendNotification } from '@tauri-apps/plugin-notification'
 import {
   aiApplyMerge,
@@ -17,6 +17,7 @@ import {
   aiApplyTags,
   aiSuggestNotes,
   exportNoteMarkdown,
+  ocrImage,
 } from '../../lib/api'
 import { extractTaskLines, renderMarkdown, toggleTaskAt } from '../../lib/markdown'
 import type {
@@ -51,6 +52,8 @@ const confirmDelete = ref(false)
 const exporting = ref(false)
 const promoting = ref(false)
 const batchDeleting = ref(false)
+/// 图片 OCR 进行中状态，避免重复触发
+const ocrLoading = ref(false)
 /// 多选升华：勾选的临时便签 id
 const checkedTempIds = ref<number[]>([])
 /// 多选删除：勾选的永久便签 id
@@ -341,6 +344,60 @@ async function createTempAction() {
     loadEditor(note, 'temp')
   } catch (error) {
     showError(t('新建临时便签失败', 'Failed to create temporary note'), error)
+  }
+}
+
+/// 选择图片 → 云端 OCR → 识别结果直接写入一条临时便签
+async function recognizeImageToNote() {
+  if (ocrLoading.value) {
+    return
+  }
+  if (!settingsStore.settings.ocrEnabled) {
+    showError(
+      t('图片文字识别', 'Image text recognition'),
+      new Error(t('请先在设置中启用 OCR', 'Enable OCR in Settings first')),
+    )
+    return
+  }
+
+  let picked: string | null = null
+  try {
+    const selected = await open({
+      multiple: false,
+      directory: false,
+      filters: [
+        {
+          name: t('图片', 'Images'),
+          extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
+        },
+      ],
+    })
+    picked = typeof selected === 'string' ? selected : null
+  } catch (error) {
+    showError(t('打开图片选择器失败', 'Failed to open the image picker'), error)
+    return
+  }
+  if (!picked) {
+    return
+  }
+
+  ocrLoading.value = true
+  try {
+    await flushSave()
+    const text = (await ocrImage(picked)).trim()
+    if (!text) {
+      showError(
+        t('图片文字识别', 'Image text recognition'),
+        new Error(t('未识别到文字', 'No text recognized')),
+      )
+      return
+    }
+    const note = await store.createTemp()
+    loadEditor(await store.updateTemp(note.id, text), 'temp')
+  } catch (error) {
+    showError(t('图片文字识别失败', 'Failed to recognize image text'), error)
+  } finally {
+    ocrLoading.value = false
   }
 }
 
@@ -873,6 +930,19 @@ onUnmounted(() => {
             <span class="panel-count">{{ tempNotes.length }}</span>
           </span>
           <div class="panel-actions">
+            <button
+              type="button"
+              class="panel-action"
+              :disabled="ocrLoading"
+              :title="
+                settingsStore.settings.ocrEnabled
+                  ? t('选择图片，用云端 OCR 识别文字并写入临时便签', 'Pick an image, recognize text with cloud OCR, and add it to a temporary note')
+                  : t('请先在设置中启用 OCR', 'Enable OCR in Settings first')
+              "
+              @click="recognizeImageToNote"
+            >
+              {{ ocrLoading ? t('识别中…', 'OCR…') : t('识图', 'OCR') }}
+            </button>
             <button
               v-if="checkedTempIds.length > 0"
               type="button"

@@ -791,6 +791,101 @@ async function testAiConnection() {
   }
 }
 
+/* ---------- OCR 设置 ---------- */
+
+const ocrEndpoint = ref(settingsStore.settings.ocrEndpoint)
+const ocrModel = ref(settingsStore.settings.ocrModel)
+const ocrApiKey = ref(settingsStore.settings.ocrApiKey)
+const ocrError = ref('')
+const savingOcr = ref(false)
+
+watch(
+  () => settingsStore.settings.ocrEndpoint,
+  (value) => {
+    ocrEndpoint.value = value
+  },
+)
+watch(
+  () => settingsStore.settings.ocrModel,
+  (value) => {
+    ocrModel.value = value
+  },
+)
+watch(
+  () => settingsStore.settings.ocrApiKey,
+  (value) => {
+    ocrApiKey.value = value
+  },
+)
+
+async function saveOcrText(
+  key: 'ocr_endpoint' | 'ocr_model' | 'ocr_api_key',
+  value: string,
+  field: 'ocrEndpoint' | 'ocrModel' | 'ocrApiKey',
+): Promise<void> {
+  const trimmed = value.trim()
+  if (trimmed === settingsStore.settings[field]) {
+    return
+  }
+  savingOcr.value = true
+  try {
+    await saveSetting(key, trimmed)
+    if (field === 'ocrEndpoint') {
+      settingsStore.updateLocal({ ocrEndpoint: trimmed })
+    } else if (field === 'ocrModel') {
+      settingsStore.updateLocal({ ocrModel: trimmed })
+    } else {
+      settingsStore.updateLocal({ ocrApiKey: trimmed })
+    }
+    ocrError.value = ''
+  } catch (error) {
+    ocrError.value = errorText(
+      error,
+      t('保存 OCR 设置失败', 'Failed to save OCR settings'),
+    )
+    console.warn('[settings] 保存 OCR 设置失败', error)
+  } finally {
+    savingOcr.value = false
+  }
+}
+
+function commitOcrEndpoint() {
+  void saveOcrText('ocr_endpoint', ocrEndpoint.value, 'ocrEndpoint')
+}
+
+function commitOcrModel() {
+  void saveOcrText('ocr_model', ocrModel.value, 'ocrModel')
+}
+
+function commitOcrApiKey() {
+  void saveOcrText('ocr_api_key', ocrApiKey.value, 'ocrApiKey')
+}
+
+async function onOcrEnabledChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.ocrEnabled
+  if (next === current) {
+    return
+  }
+
+  savingOcr.value = true
+  try {
+    await saveSetting('ocr_enabled', next ? 'true' : 'false')
+    settingsStore.updateLocal({ ocrEnabled: next })
+    ocrError.value = ''
+  } catch (error) {
+    input.checked = current
+    ocrError.value = errorText(
+      error,
+      t('保存 OCR 开关失败', 'Failed to save OCR toggle'),
+    )
+    console.warn('[settings] 保存 OCR 开关失败', error)
+  } finally {
+    savingOcr.value = false
+  }
+}
+
 async function onAutoPasteChange(event: Event) {
   const input = event.target as HTMLInputElement
   const next = input.checked
@@ -2029,6 +2124,100 @@ async function confirmClearHabitStats() {
               t(
                 'AI 默认关闭；仅在点击「AI 整理 / AI 分组」或「测试连接」时联网，Key 仅保存在本地数据库。',
                 'AI is off by default. It only goes online when you click "AI organize / AI group" or "Test connection"; the key is stored only in the local database.',
+              )
+            }}
+          </p>
+        </section>
+
+        <section
+          v-if="settingsCategory === 'features'"
+          class="settings-section"
+        >
+          <h3 class="settings-section-title">
+            {{ t('图片文字识别（OCR）', 'Image text recognition (OCR)') }}
+          </h3>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="ocr-enabled"
+            >
+              {{ t('启用 OCR', 'Enable OCR') }}
+            </label>
+            <input
+              id="ocr-enabled"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.ocrEnabled"
+              :disabled="savingOcr"
+              @change="onOcrEnabledChange"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="ocr-endpoint"
+            >
+              {{ t('接口地址', 'Endpoint') }}
+            </label>
+            <input
+              id="ocr-endpoint"
+              v-model="ocrEndpoint"
+              class="text-input"
+              type="url"
+              placeholder="https://api.openai.com/v1"
+              :disabled="savingOcr"
+              @change="commitOcrEndpoint"
+              @blur="commitOcrEndpoint"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="ocr-model"
+            >
+              {{ t('模型', 'Model') }}
+            </label>
+            <input
+              id="ocr-model"
+              v-model="ocrModel"
+              class="text-input"
+              type="text"
+              placeholder="gpt-4o-mini"
+              :disabled="savingOcr"
+              @change="commitOcrModel"
+              @blur="commitOcrModel"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="ocr-api-key"
+            >
+              API Key
+            </label>
+            <input
+              id="ocr-api-key"
+              v-model="ocrApiKey"
+              class="text-input"
+              type="password"
+              :placeholder="t('留空表示无需鉴权', 'Leave blank if no auth required')"
+              autocomplete="off"
+              :disabled="savingOcr"
+              @change="commitOcrApiKey"
+              @blur="commitOcrApiKey"
+            >
+          </div>
+          <p
+            v-if="ocrError"
+            class="settings-error"
+          >
+            {{ ocrError }}
+          </p>
+          <p class="settings-hint">
+            {{
+              t(
+                'OCR 默认关闭；在便签页点击「识图」选择图片后，才会把该图片发送到上述接口识别文字，结果直接写入一条临时便签。',
+                'OCR is off by default. When you click "OCR" in Notes and pick an image, only that image is sent to the endpoint above, and the recognized text is written into a temporary note.',
               )
             }}
           </p>

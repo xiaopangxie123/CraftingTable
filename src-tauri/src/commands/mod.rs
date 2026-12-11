@@ -6,6 +6,7 @@ pub mod files;
 pub mod habit;
 pub mod macros;
 pub mod notes;
+pub mod ocr;
 pub mod quick_actions;
 pub mod share;
 pub mod settings;
