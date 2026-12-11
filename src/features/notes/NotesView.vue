@@ -20,6 +20,7 @@ import {
   aiSuggestNotes,
   exportNoteMarkdown,
   ocrImage,
+  pushClipboardText,
 } from '../../lib/api'
 import { registerContextActions } from '../../lib/contextActions'
 import { extractTaskLines, renderMarkdown, toggleTaskAt } from '../../lib/markdown'
@@ -34,10 +35,12 @@ import type {
 } from '../../lib/types'
 import { useNotesStore } from '../../stores/notes'
 import { useSettingsStore } from '../../stores/settings'
+import { useUiStore } from '../../stores/ui'
 import { t } from '../../lib/i18n'
 
 const store = useNotesStore()
 const settingsStore = useSettingsStore()
+const uiStore = useUiStore()
 
 const kind = ref<NoteKind | null>(null)
 const selectedId = ref<number | null>(null)
@@ -55,6 +58,11 @@ const confirmDelete = ref(false)
 const exporting = ref(false)
 const promoting = ref(false)
 const batchDeleting = ref(false)
+/// 正在把正文推入剪贴板
+const pushingClipboard = ref(false)
+/// 推入成功后的短暂提示
+const clipboardPushed = ref(false)
+let clipboardPushedTimer = -1
 /// 图片 OCR 进行中状态，避免重复触发
 const ocrLoading = ref(false)
 /// 多选升华：勾选的临时便签 id
@@ -397,6 +405,18 @@ async function loadNotes() {
     ensureSelection()
   } catch (error) {
     showError(t('加载便签失败', 'Failed to load notes'), error)
+  }
+}
+
+/// 消费剪贴板「存为便签」请求：选中并聚焦新建的临时便签
+function applyPendingFocus() {
+  const id = uiStore.consumeFocusTemp()
+  if (id === null) {
+    return
+  }
+  const note = store.temp.find((item) => item.id === id)
+  if (note) {
+    loadEditor(note, 'temp')
   }
 }
 
@@ -789,6 +809,37 @@ async function exportSelected() {
   }
 }
 
+/* ---------- 推入剪贴板 ---------- */
+
+/// 把当前便签正文写入系统剪贴板并加入剪贴板历史
+async function pushToClipboard() {
+  if (pushingClipboard.value || clipboardPushed.value) {
+    return
+  }
+  if (!content.value.trim()) {
+    showError(
+      t('推入剪贴板失败', 'Failed to push to clipboard'),
+      new Error(t('便签内容为空', 'The note is empty')),
+    )
+    return
+  }
+
+  pushingClipboard.value = true
+  try {
+    await pushClipboardText(content.value)
+    errorMessage.value = ''
+    clipboardPushed.value = true
+    clipboardPushedTimer = window.setTimeout(() => {
+      clipboardPushed.value = false
+      clipboardPushedTimer = -1
+    }, 1500)
+  } catch (error) {
+    showError(t('推入剪贴板失败', 'Failed to push to clipboard'), error)
+  } finally {
+    pushingClipboard.value = false
+  }
+}
+
 /* ---------- AI 整理 ---------- */
 
 function tagKeyOf(item: AiTagSuggestion): string {
@@ -1053,11 +1104,22 @@ watch(previewHtml, () => {
   }
 })
 
-onMounted(() => {
-  void loadNotes()
+onMounted(async () => {
+  await loadNotes()
+  applyPendingFocus()
 })
 
+watch(
+  () => uiStore.focusTempId,
+  (id) => {
+    if (id !== null) {
+      applyPendingFocus()
+    }
+  },
+)
+
 onActivated(() => {
+  applyPendingFocus()
   if (mode.value === 'edit' && selectedId.value !== null) {
     void focusEditor()
   }
@@ -1072,6 +1134,10 @@ onUnmounted(() => {
   detachPreviewListeners()
   store.setPromotableIds([])
   disposeContextActions()
+  if (clipboardPushedTimer !== -1) {
+    window.clearTimeout(clipboardPushedTimer)
+    clipboardPushedTimer = -1
+  }
 })
 </script>
 
@@ -1404,6 +1470,19 @@ onUnmounted(() => {
             @click="openAiSuggest"
           >
             {{ aiLoading ? t('整理中…', 'Organizing…') : t('AI 整理', 'AI Organize') }}
+          </button>
+          <button
+            type="button"
+            class="tool-btn"
+            :disabled="pushingClipboard || !content.trim()"
+            :title="t('把当前正文写入系统剪贴板并加入剪贴板历史', 'Copy this note into the clipboard and clipboard history')"
+            @click="pushToClipboard"
+          >
+            {{ clipboardPushed
+              ? t('已加入', 'Added')
+              : pushingClipboard
+                ? t('写入中…', 'Sending…')
+                : t('推入剪贴板', 'To clipboard') }}
           </button>
           <button
             type="button"

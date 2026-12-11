@@ -4,9 +4,13 @@ import { listen } from '@tauri-apps/api/event'
 import { clearClipboard, copyClipboard, listClipboard } from '../../lib/api'
 import { t } from '../../lib/i18n'
 import type { ClipItem } from '../../lib/types'
+import { useNotesStore } from '../../stores/notes'
 import { useSettingsStore } from '../../stores/settings'
+import { useUiStore } from '../../stores/ui'
 
 const settingsStore = useSettingsStore()
+const notesStore = useNotesStore()
+const uiStore = useUiStore()
 
 const items = ref<ClipItem[]>([])
 const errorMessage = ref('')
@@ -17,6 +21,8 @@ const busy = ref(false)
 const copyingId = ref<number | null>(null)
 /// 写回成功后的短暂高亮
 const selectedId = ref<number | null>(null)
+/// 正在「存为便签」的条目，防止连续点击
+const savingAsNoteId = ref<number | null>(null)
 
 const hasItems = computed(() => items.value.length > 0)
 
@@ -103,8 +109,25 @@ async function copyItem(item: ClipItem) {
   }
 }
 
-function requestClear() {
-  if (hasItems.value && !busy.value) {
+/// 用剪贴板内容新建一条临时便签，并切到便签页聚焦编辑器
+async function saveAsNote(item: ClipItem) {
+  if (savingAsNoteId.value !== null || busy.value) {
+    return
+  }
+  savingAsNoteId.value = item.id
+  errorMessage.value = ''
+  try {
+    const note = await notesStore.createTemp()
+    await notesStore.updateTemp(note.id, item.content)
+    uiStore.requestFocusTemp(note.id)
+  } catch (error) {
+    showError('存为便签失败', 'Failed to save as note', error)
+  } finally {
+    savingAsNoteId.value = null
+  }
+}
+
+function requestClear() {  if (hasItems.value && !busy.value) {
     confirmClear.value = true
   }
 }
@@ -184,18 +207,38 @@ onUnmounted(() => {
       v-if="hasItems"
       class="clipboard-list"
     >
-      <button
+      <div
         v-for="item in items"
         :key="item.id"
-        type="button"
-        class="clip-row"
+        class="clip-item"
         :class="{ selected: selectedId === item.id }"
-        :disabled="copyingId !== null"
-        @click="copyItem(item)"
       >
-        <span class="clip-content">{{ item.content }}</span>
-        <span class="clip-time">{{ formatClipTime(item.createdAt) }}</span>
-      </button>
+        <button
+          type="button"
+          class="clip-row"
+          :disabled="copyingId !== null"
+          @click="copyItem(item)"
+        >
+          <span class="clip-content">{{ item.content }}</span>
+        </button>
+        <div class="clip-footer">
+          <span class="clip-time">{{ formatClipTime(item.createdAt) }}</span>
+          <button
+            type="button"
+            class="clip-save"
+            :disabled="savingAsNoteId !== null"
+            :title="
+              t(
+                '用这条内容新建临时便签并打开编辑器',
+                'Create a temporary note from this item and open the editor',
+              )
+            "
+            @click="saveAsNote(item)"
+          >
+            {{ savingAsNoteId === item.id ? t('处理中…', 'Working…') : t('存为便签', 'Save as note') }}
+          </button>
+        </div>
+      </div>
     </div>
 
     <div
@@ -369,40 +412,81 @@ onUnmounted(() => {
   overflow-y: auto;
 }
 
-.clip-row {
+.clip-item {
   display: flex;
   flex: 0 0 auto;
   flex-direction: column;
-  gap: 6px;
-  width: 100%;
-  padding: 9px 10px;
+  gap: 4px;
   border: 1px solid transparent;
   border-radius: 10px;
   background: transparent;
-  color: inherit;
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
   transition:
     background-color 0.15s ease,
     border-color 0.15s ease;
 }
 
-.clip-row:hover {
+.clip-item:hover {
   background: var(--surface-hover);
 }
 
-.clip-row:active {
+.clip-item:active {
   background: var(--surface-active);
 }
 
-.clip-row.selected {
+.clip-item.selected {
   border-color: var(--accent);
   background: var(--accent-soft);
 }
 
+.clip-row {
+  display: block;
+  width: 100%;
+  padding: 9px 10px 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
 .clip-row:disabled {
   cursor: default;
+}
+
+.clip-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px 8px;
+}
+
+.clip-save {
+  flex: 0 0 auto;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    opacity 0.15s ease;
+}
+
+.clip-save:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.clip-save:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 .clip-content {

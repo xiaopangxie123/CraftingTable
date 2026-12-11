@@ -81,6 +81,20 @@ fn hash_text(text: &str) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+/// 由其他功能主动把文本加入剪贴板历史（不读取系统剪贴板）
+pub fn push_text(app: &AppHandle, text: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("内容为空，无法加入剪贴板历史".to_string());
+    }
+    let text = truncate_chars(text);
+    let hash = hash_text(&text);
+    store(app, &text, &hash)?;
+    if let Err(err) = app.emit("clipboard-updated", ()) {
+        log::warn!("发送 clipboard-updated 事件失败：{err}");
+    }
+    Ok(())
+}
+
 fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

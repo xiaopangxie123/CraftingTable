@@ -356,6 +356,11 @@ export function clearClipboard(): Promise<number> {
   return invokeCommand<number>('clear_clipboard')
 }
 
+/// 把便签正文推入系统剪贴板与历史
+export function pushClipboardText(text: string): Promise<void> {
+  return invokeCommand<void>('push_clipboard_text', { text })
+}
+
 /// 记录一次本地习惯事件；detail 仅存放非敏感摘要（如导出目录）
 export function recordHabitEvent(
   feature: string,

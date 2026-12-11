@@ -212,6 +212,7 @@ pub fn run() {
             commands::clipboard::clear_clipboard,
             commands::clipboard::read_clipboard_text,
             commands::clipboard::write_clipboard_text,
+            commands::clipboard::push_clipboard_text,
             commands::macros::list_macros,
             commands::macros::create_macro,
             commands::macros::update_macro,
