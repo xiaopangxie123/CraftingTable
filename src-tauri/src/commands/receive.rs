@@ -294,7 +294,7 @@ pub async fn start_server(app: AppHandle) -> Result<ReceiveInfo, String> {
     tauri::async_runtime::spawn(async move {
         let server = axum::serve(listener, router)
             .with_graceful_shutdown(async move {
-                let mut shutdown_rx = shutdown_rx;
+                let shutdown_rx = shutdown_rx;
                 let _ = &mut shutdown_rx.await;
             });
         if let Err(err) = server.await {

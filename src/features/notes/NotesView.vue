@@ -275,7 +275,7 @@ const permListEl = ref<HTMLElement | null>(null)
 async function animatePinMove(
   container: HTMLElement | null,
   pinId: number,
-  action: () => Promise<void>,
+  action: () => Promise<unknown>,
 ) {
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   const rowsBefore = new Map<number, number>()
