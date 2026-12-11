@@ -541,8 +541,9 @@ button {
   margin-top: 8px;
 }
 
-/* 滑块行留出与带框控件接近的行高，避免相邻滑块行过挤 */
-.settings-row:has(.settings-range) {
+/* 滑块与开关行留出与带框控件接近的行高，避免相邻行过挤 */
+.settings-row:has(.settings-range),
+.settings-row:has(.settings-toggle) {
   min-height: 30px;
 }
 
