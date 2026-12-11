@@ -33,6 +33,7 @@ const DEFAULT_SETTINGS: Settings = {
   habitStatsEnabled: false,
   habitHintEnabled: true,
   updateCheckEnabled: true,
+  actionsViewMode: 'list',
 }
 
 const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
@@ -112,6 +113,19 @@ export const useSettingsStore = defineStore('settings', {
       }
       this.settings.accentColor = color
       this.applyAccent()
+      return saved
+    },
+
+    /// 持久化自定义功能的列表 / 大图标视图
+    async setActionsViewMode(mode: 'list' | 'grid'): Promise<boolean> {
+      let saved = true
+      try {
+        await saveSetting('actions_view_mode', mode)
+      } catch (error) {
+        console.warn('保存自定义功能视图失败', error)
+        saved = false
+      }
+      this.settings.actionsViewMode = mode
       return saved
     },
 

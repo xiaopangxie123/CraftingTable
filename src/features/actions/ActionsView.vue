@@ -8,6 +8,7 @@ import {
   updateQuickAction,
 } from '../../lib/api'
 import { t } from '../../lib/i18n'
+import { useSettingsStore } from '../../stores/settings'
 import type { QuickAction, QuickActionType } from '../../lib/types'
 
 interface ActionDraft {
@@ -24,10 +25,12 @@ const saving = ref(false)
 const runningId = ref<number | null>(null)
 const pendingDeleteId = ref<number | null>(null)
 const draft = ref<ActionDraft | null>(null)
-const viewMode = ref<'list' | 'grid'>('list')
+const settingsStore = useSettingsStore()
+/// 视图模式持久化在设置中，重启后保持上次选择
+const viewMode = computed(() => settingsStore.settings.actionsViewMode)
 
 function toggleView() {
-  viewMode.value = viewMode.value === 'list' ? 'grid' : 'list'
+  void settingsStore.setActionsViewMode(viewMode.value === 'list' ? 'grid' : 'list')
   pendingDeleteId.value = null
 }
 

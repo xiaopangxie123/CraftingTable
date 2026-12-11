@@ -221,6 +221,8 @@ export interface Settings {
   habitHintEnabled: boolean
   /// 启动时自动检查更新，默认开启
   updateCheckEnabled: boolean
+  /// 自定义功能视图：列表 / 大图标
+  actionsViewMode: 'list' | 'grid'
 }
 
 /// 发现的新版本信息

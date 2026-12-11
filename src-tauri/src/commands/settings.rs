@@ -239,6 +239,17 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         "update_check_enabled",
         defaults.update_check_enabled,
     )?;
+    let actions_view_mode = match read_value(&conn, "actions_view_mode")? {
+        Some(value) if matches!(value.as_str(), "list" | "grid") => value,
+        Some(value) => {
+            log::warn!("设置项 actions_view_mode 的值无效（{value}），使用默认值");
+            defaults.actions_view_mode.clone()
+        }
+        None => {
+            log::warn!("缺少设置项 actions_view_mode，使用默认值");
+            defaults.actions_view_mode.clone()
+        }
+    };
 
     Ok(Settings {
         global_shortcut,
@@ -269,6 +280,7 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         habit_stats_enabled,
         habit_hint_enabled,
         update_check_enabled,
+        actions_view_mode,
     })
 }
 
@@ -364,6 +376,11 @@ pub fn save_setting(
             Ok(scale) if (80..=140).contains(&scale) => {}
             _ => return Err("界面缩放必须在 80 到 140 之间".to_string()),
         },
+        "actions_view_mode" => {
+            if !matches!(value.as_str(), "list" | "grid") {
+                return Err("自定义功能视图只能是 list 或 grid".to_string());
+            }
+        }
         _ => return Err(format!("不支持的设置项：{key}")),
     }
 

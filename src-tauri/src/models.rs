@@ -94,6 +94,8 @@ pub struct Settings {
     pub habit_hint_enabled: bool,
     /// 启动时自动检查更新，默认开启
     pub update_check_enabled: bool,
+    /// 自定义功能视图：list（列表）/ grid（大图标）
+    pub actions_view_mode: String,
 }
 
 /// 本地习惯摘要，统计近 30 天的功能、时段与导出目录偏好
@@ -137,6 +139,7 @@ impl Default for Settings {
             habit_stats_enabled: false,
             habit_hint_enabled: true,
             update_check_enabled: true,
+            actions_view_mode: "list".to_string(),
         }
     }
 }
