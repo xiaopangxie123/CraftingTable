@@ -26,6 +26,13 @@
   --scrollbar-thumb: rgba(28, 28, 40, 0.24);
   --scrollbar-thumb-hover: rgba(28, 28, 40, 0.4);
 
+  /* 设置面板统一间距：区块 / 标题与首项 / 控件之间 / 说明与错误 / 说明后的分组 */
+  --settings-space-section: 18px;
+  --settings-space-title: 12px;
+  --settings-space-row: 8px;
+  --settings-space-hint: 6px;
+  --settings-space-group: 12px;
+
   font-family: system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -422,7 +429,7 @@ button {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 18px;
+  gap: var(--settings-space-section);
   padding: 16px;
   overflow-y: auto;
 }
@@ -432,7 +439,7 @@ button {
   display: flex;
   flex: 0 0 auto;
   flex-direction: column;
-  gap: 18px;
+  gap: var(--settings-space-section);
 }
 
 /* 设置分类切换：与主界面一致的左右滑动（先出后进） */
@@ -466,7 +473,7 @@ button {
 }
 
 .settings-section-title {
-  margin: 0 0 12px;
+  margin: 0;
   color: var(--text-muted);
   font-size: 11px;
   font-weight: 600;
@@ -509,14 +516,15 @@ button {
 }
 
 .accent-picker {
-  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--settings-space-row);
 }
 
 .accent-options {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
-  margin-top: 8px;
 }
 
 .accent-option {
@@ -560,8 +568,72 @@ button {
   white-space: nowrap;
 }
 
+/* 设置面板间距标准：区块内按“标题 → 控件 → 说明 / 错误 → 下一组控件”的固定节奏排布 */
+.settings-section,
+.macro-editor,
+.storage-confirm,
+.habit-summary {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* 直接子元素的间距统一由以下规则接管，不再各自设置 margin */
+.settings-section > *,
+.macro-editor > *,
+.storage-confirm > *,
+.habit-summary > * {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+/* 控件与控件之间 */
+.settings-section > * + *,
+.macro-editor > * + *,
+.storage-confirm > * + *,
+.habit-summary > * + * {
+  margin-top: var(--settings-space-row);
+}
+
+/* 区块标题与首项之间留出更明确的层次 */
+.settings-section > .settings-section-title + * {
+  margin-top: var(--settings-space-title);
+}
+
+/* 说明 / 错误之后进入下一组控件时恢复分组间距 */
+.settings-section > .settings-hint + *,
+.settings-section > .settings-error + *,
+.macro-editor > .settings-hint + *,
+.macro-editor > .settings-error + *,
+.storage-confirm > .settings-hint + *,
+.storage-confirm > .settings-error + *,
+.habit-summary > .settings-hint + *,
+.habit-summary > .settings-error + * {
+  margin-top: var(--settings-space-group);
+}
+
+/* 说明与错误紧跟所属控件 */
+.settings-section > .settings-hint,
+.settings-section > .settings-error,
+.macro-editor > .settings-hint,
+.macro-editor > .settings-error,
+.storage-confirm > .settings-hint,
+.storage-confirm > .settings-error,
+.habit-summary > .settings-hint,
+.habit-summary > .settings-error {
+  margin-top: var(--settings-space-hint);
+}
+
+/* 首个元素不产生顶部间距 */
+.settings-section > :first-child,
+.macro-editor > :first-child,
+.storage-confirm > :first-child,
+.habit-summary > :first-child {
+  margin-top: 0;
+}
+
 .settings-hint {
-  margin: 6px 0 0;
+  margin: var(--settings-space-hint) 0 0;
   color: var(--text-muted);
   font-size: 12px;
   line-height: 1.6;
@@ -577,7 +649,7 @@ button {
 }
 
 .settings-row + .settings-row {
-  margin-top: 8px;
+  margin-top: var(--settings-space-row);
 }
 
 /* 滑块与开关行留出与带框控件接近的行高，避免相邻行过挤 */
@@ -670,7 +742,7 @@ button {
 }
 
 .settings-error {
-  margin: 6px 0 0;
+  margin: var(--settings-space-hint) 0 0;
   color: #c46a6a;
   font-size: 11.5px;
   line-height: 1.5;
@@ -763,7 +835,6 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 8px;
 }
 
 .macros-header .settings-section-title {
@@ -844,7 +915,6 @@ button {
 }
 
 .macro-editor {
-  margin-top: 10px;
   padding: 10px;
   border: 1px solid var(--divider);
   border-radius: 10px;
@@ -856,7 +926,6 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin: 10px 0 6px;
 }
 
 .macro-actions-header .settings-section-title {
@@ -882,7 +951,9 @@ button {
 }
 
 .macro-action {
-  margin-bottom: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   padding: 8px;
   border: 1px solid var(--divider);
   border-radius: 8px;
@@ -894,12 +965,11 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  margin-bottom: 6px;
 }
 
 .macro-field {
+  flex: 0 0 auto;
   width: 100%;
-  margin-top: 6px;
 }
 
 .macro-textarea {
@@ -930,7 +1000,6 @@ button {
   display: flex;
   justify-content: flex-end;
   gap: 6px;
-  margin-top: 8px;
 }
 
 .settings-drawer-enter-active,

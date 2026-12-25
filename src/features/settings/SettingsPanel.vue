@@ -2058,7 +2058,7 @@ async function confirmClearHabitStats() {
               >
               <span>{{ t('迁移成功后删除旧数据', 'Delete old data after migration') }}</span>
             </label>
-            <p class="settings-hint storage-confirm-hint">
+            <p class="settings-hint">
               {{
                 deleteOldStorage
                   ? t(
@@ -3465,7 +3465,6 @@ async function confirmClearHabitStats() {
 }
 
 .storage-confirm {
-  margin-top: 10px;
   padding: 10px;
   border: 1px solid var(--divider);
   border-radius: 10px;
@@ -3484,18 +3483,12 @@ async function confirmClearHabitStats() {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 10px;
   color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
 }
 
-.storage-confirm-hint {
-  margin-top: 6px;
-}
-
 .habit-summary {
-  margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--divider);
 }
@@ -3511,7 +3504,6 @@ async function confirmClearHabitStats() {
 }
 
 .habit-clear-row {
-  margin-top: 10px;
   justify-content: flex-end;
 }
 
