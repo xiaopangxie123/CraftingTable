@@ -12,9 +12,10 @@ import {
   setNotePinned,
   setTempNotePinned,
   setTempNoteTtl,
+  undoNoteDelete,
   updateTempNote,
 } from '../lib/api'
-import type { Note, TempNote } from '../lib/types'
+import type { Note, NoteUndoResult, TempNote } from '../lib/types'
 
 function sortPermanent(notes: Note[]): Note[] {
   return [...notes].sort(
@@ -142,6 +143,15 @@ export const useNotesStore = defineStore('notes', {
       await deleteNotes(ids)
       const removed = new Set(ids)
       this.permanent = this.permanent.filter((note) => !removed.has(note.id))
+    },
+
+    /// 撤销最近一次便签删除并重新同步两个列表
+    async undoDelete(): Promise<NoteUndoResult | null> {
+      const result = await undoNoteDelete()
+      if (result) {
+        await this.loadAll()
+      }
+      return result
     },
 
     /// 升华后重新拉取两个列表，保证永久便签与内存临时便签一致

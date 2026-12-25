@@ -71,6 +71,8 @@ const confirmDelete = ref(false)
 const exporting = ref(false)
 const promoting = ref(false)
 const batchDeleting = ref(false)
+/// 正在撤销最近一次便签删除
+const undoingNote = ref(false)
 /// 正在把正文推入剪贴板
 const pushingClipboard = ref(false)
 /// 推入成功后的短暂提示
@@ -517,7 +519,11 @@ function deriveTitle(content: string): string {
   return Array.from(line).slice(0, 40).join('')
 }
 
-function loadEditor(note: Note | TempNote, noteKind: NoteKind) {
+function loadEditor(
+  note: Note | TempNote,
+  noteKind: NoteKind,
+  focusAfter = true,
+) {
   selectedId.value = note.id
   kind.value = noteKind
   title.value = note.title
@@ -535,7 +541,9 @@ function loadEditor(note: Note | TempNote, noteKind: NoteKind) {
   mode.value = 'edit'
   confirmDelete.value = false
   errorMessage.value = ''
-  void focusEditor()
+  if (focusAfter) {
+    void focusEditor()
+  }
 }
 
 function clearSelection() {
@@ -754,7 +762,17 @@ function onNotesKeydown(event: KeyboardEvent) {
   if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) {
     return
   }
-  if (event.key.toLowerCase() !== 'v' || isTextEntryFocused()) {
+  const key = event.key.toLowerCase()
+  if (key === 'z') {
+    // 文本输入框内保留原生文本撤销；预览、列表或空白处才撤销便签删除
+    if (isTextEntryFocused() || ttlDialogOpen.value || aiOpen.value) {
+      return
+    }
+    event.preventDefault()
+    void undoLastNoteDelete()
+    return
+  }
+  if (key !== 'v' || isTextEntryFocused()) {
     return
   }
   const active = document.activeElement
@@ -1145,6 +1163,37 @@ async function deleteCheckedTemps() {
     }
   }
   errorMessage.value = ''
+}
+
+/// 撤销最近一次便签删除；没有可撤销操作时忽略
+async function undoLastNoteDelete() {
+  if (undoingNote.value) {
+    return
+  }
+  undoingNote.value = true
+  try {
+    const result = await store.undoDelete()
+    if (!result || result.ids.length === 0) {
+      return
+    }
+    const targetId = result.ids[0]
+    if (result.kind === 'temp') {
+      const restored = store.temp.find((note) => note.id === targetId)
+      if (restored) {
+        loadEditor(restored, 'temp', false)
+      }
+    } else {
+      const restored = store.permanent.find((note) => note.id === targetId)
+      if (restored) {
+        loadEditor(restored, 'permanent', false)
+      }
+    }
+    errorMessage.value = ''
+  } catch (error) {
+    showError(t('撤销失败', 'Undo failed'), error)
+  } finally {
+    undoingNote.value = false
+  }
 }
 
 /// 升华失败时发送系统通知，配合 Rust 侧日志与事务回滚

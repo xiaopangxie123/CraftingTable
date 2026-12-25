@@ -55,6 +55,16 @@ export interface TempNote {
   updatedAt: number
 }
 
+/// 撤销便签删除的结果
+export interface NoteUndoResult {
+  /// 恢复的便签类型：temp / permanent
+  kind: NoteKind
+  /// 恢复的便签 id，按删除前顺序
+  ids: number[]
+  /// 给日志与提示用的说明文字
+  message: string
+}
+
 /// 与后端 TempFile 结构一致（Rust 侧 serde camelCase）
 export interface TempFile {
   id: number

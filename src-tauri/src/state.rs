@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
-use crate::models::TempNote;
+use crate::models::{Note, TempNote};
 
 /// 数据目录配置文件；始终放在默认应用数据目录，避免跟随数据库移动后丢失
 const STORAGE_CONFIG_FILE: &str = "storage.json";
@@ -67,6 +67,15 @@ pub struct UndoAction {
     pub entries: Vec<FileEntrySnapshot>,
 }
 
+/// 一次可撤销的便签删除操作，保存被删便签的完整快照
+#[derive(Debug, Clone)]
+pub enum NoteUndoAction {
+    /// 被删除的永久便签，按原顺序写回数据库
+    Permanent(Vec<Note>),
+    /// 被删除的临时便签，按原顺序放回内存
+    Temp(Vec<TempNote>),
+}
+
 /// 已准备但尚未结束的剪切拖拽（备份用于拖放成功后撤销）
 #[derive(Debug, Clone)]
 pub struct PendingCut {
@@ -84,6 +93,8 @@ pub struct AppState {
     pub preview_open: AtomicBool,
     /// 撤销栈，栈顶是最近一次操作
     pub undo: Mutex<Vec<UndoAction>>,
+    /// 便签删除撤销栈，栈顶是最近一次删除操作
+    pub note_undo: Mutex<Vec<NoteUndoAction>>,
     /// 已 prepare_cut、等待 finish_cut 的条目
     pub pending_cuts: Mutex<HashMap<i64, PendingCut>>,
     /// 最近一个非本应用的前台窗口 HWND，自动粘贴时用于恢复焦点

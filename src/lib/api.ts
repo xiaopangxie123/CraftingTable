@@ -12,6 +12,7 @@ import type {
   MacroAction,
   Note,
   NoteKind,
+  NoteUndoResult,
   QuickAction,
   QuickActionType,
   ReceiveInfo,
@@ -151,6 +152,11 @@ export function deleteTempNote(id: number): Promise<void> {
 /// 批量删除临时便签，返回实际删除条数
 export function deleteTempNotes(ids: number[]): Promise<number> {
   return invokeCommand<number>('delete_temp_notes', { ids })
+}
+
+/// 撤销最近一次便签删除；没有可撤销操作时返回 null
+export function undoNoteDelete(): Promise<NoteUndoResult | null> {
+  return invokeCommand<NoteUndoResult | null>('undo_note_delete')
 }
 
 export function promoteTempNotes(ids: number[]): Promise<number[]> {
