@@ -433,12 +433,12 @@ export function pushClipboardText(text: string): Promise<void> {
   return invokeCommand<void>('push_clipboard_text', { text })
 }
 
-/// 设置临时便签停留时间；hours 为 null 表示不限
+/// 设置临时便签停留时间；seconds 为 null 表示不限
 export function setTempNoteTtl(
   id: number,
-  hours: number | null,
+  seconds: number | null,
 ): Promise<TempNote> {
-  return invokeCommand<TempNote>('set_temp_note_ttl', { id, hours })
+  return invokeCommand<TempNote>('set_temp_note_ttl', { id, seconds })
 }
 
 /// 给模型参考的本地当前时间（如 2026-12-11 20:15）

@@ -323,7 +323,7 @@ pub fn create_temp_note(state: tauri::State<AppState>) -> Result<TempNote, Strin
         content: String::new(),
         tags: Vec::new(),
         category: String::new(),
-        ttl_hours: None,
+        ttl_seconds: None,
         expires_at: None,
         pinned: false,
         created_at: now,
@@ -369,16 +369,16 @@ pub fn update_temp_note(
     Ok(note.clone())
 }
 
-/// 设置临时便签的预计停留时间；hours 为 None 表示不限
+/// 设置临时便签的预计停留时间；seconds 为 None 表示不限
 #[tauri::command]
 pub fn set_temp_note_ttl(
     id: i64,
-    hours: Option<i64>,
+    seconds: Option<i64>,
     state: tauri::State<AppState>,
 ) -> Result<TempNote, String> {
-    let hours = match hours {
-        Some(value) if (1..=720).contains(&value) => Some(value),
-        Some(_) => return Err("停留时间需在 1–720 小时之间".to_string()),
+    let seconds = match seconds {
+        Some(value) if (1..=2_592_000).contains(&value) => Some(value),
+        Some(_) => return Err("停留时间需在 1 秒到 720 小时之间".to_string()),
         None => None,
     };
 
@@ -391,8 +391,8 @@ pub fn set_temp_note_ttl(
         .find(|note| note.id == id)
         .ok_or_else(|| format!("临时便签不存在（id: {id}）"))?;
 
-    note.ttl_hours = hours;
-    note.expires_at = hours.map(|value| now_millis() + value * 3_600_000);
+    note.ttl_seconds = seconds;
+    note.expires_at = seconds.map(|value| now_millis() + value * 1_000);
     Ok(note.clone())
 }
 

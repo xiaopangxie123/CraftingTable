@@ -79,8 +79,8 @@ export const useNotesStore = defineStore('notes', {
     },
 
     /// 设置临时便签停留时间；null 表示不限
-    async setTempTtl(id: number, hours: number | null): Promise<TempNote> {
-      const note = await setTempNoteTtl(id, hours)
+    async setTempTtl(id: number, seconds: number | null): Promise<TempNote> {
+      const note = await setTempNoteTtl(id, seconds)
       this.temp = sortTemp(
         this.temp.map((item) => (item.id === id ? note : item)),
       )

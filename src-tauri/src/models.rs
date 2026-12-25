@@ -24,8 +24,8 @@ pub struct TempNote {
     pub content: String,
     pub tags: Vec<String>,
     pub category: String,
-    /// 预计停留小时数；None 表示不限
-    pub ttl_hours: Option<i64>,
+    /// 预计停留秒数；None 表示不限
+    pub ttl_seconds: Option<i64>,
     /// 到期时间（Unix 毫秒）；None 表示不限
     pub expires_at: Option<i64>,
     /// 是否置顶；置顶便签排在列表最前

@@ -324,7 +324,7 @@ fn write_temp_note(app: &AppHandle, content: String) -> Result<(), String> {
         content,
         tags: Vec::new(),
         category: String::new(),
-        ttl_hours: None,
+        ttl_seconds: None,
         expires_at: None,
         pinned: false,
         created_at: now,

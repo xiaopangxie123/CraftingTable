@@ -202,7 +202,7 @@ async fn receive_handler(AxumState(app): AxumState<AppHandle>, body: String) -> 
         content,
         tags: Vec::new(),
         category: String::new(),
-        ttl_hours: None,
+        ttl_seconds: None,
         expires_at: None,
         pinned: false,
         created_at: now,

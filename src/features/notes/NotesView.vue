@@ -78,8 +78,18 @@ const clipboardPushed = ref(false)
 let clipboardPushedTimer = -1
 
 /* ---------- 临时便签停留时间（TTL） ---------- */
-/// 停留小时数输入，空字符串表示不限
-const ttlHoursInput = ref('')
+/// 停留时间上限：720 小时
+const MAX_TTL_SECONDS = 720 * 3600
+/// 常用停留时间预设（秒）：5 / 10 / 30 分钟，1 / 2 / 5 小时
+const TTL_PRESETS = [300, 600, 1800, 3600, 7200, 18000]
+/// 停留时间修改弹窗
+const ttlDialogOpen = ref(false)
+const ttlInputEl = ref<HTMLInputElement | null>(null)
+/// 弹窗内自定义停留数值与单位
+const ttlCustomValue = ref('')
+const ttlCustomUnit = ref<'hour' | 'minute' | 'second'>('minute')
+const ttlDialogError = ref('')
+const ttlSaving = ref(false)
 /// 当前时间刻度：定时刷新，让到期便签自动变灰
 const nowTick = ref(Date.now())
 /// AI 推荐的小时数与对应便签 id，防止串到其他便签
@@ -518,10 +528,8 @@ function loadEditor(note: Note | TempNote, noteKind: NoteKind) {
   content.value = note.content
   category.value = note.category ?? ''
   // 只有临时便签有停留时间
-  ttlHoursInput.value =
-    noteKind === 'temp' && (note as TempNote).ttlHours !== null
-      ? String((note as TempNote).ttlHours)
-      : ''
+  ttlDialogOpen.value = false
+  ttlDialogError.value = ''
   cancelTtlSuggestion()
   nowTick.value = Date.now()
   mode.value = 'edit'
@@ -1297,59 +1305,143 @@ function cancelTtlSuggestion() {
   aiTtlNoteId.value = null
 }
 
-/// 设置停留时间；输入为空表示不限
-async function applyTtl() {
+/// 把秒数格式化为可读的停留时间，例如「1 小时 30 分钟」「45 秒」
+function formatTtlDuration(seconds: number): string {
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  const secs = seconds % 60
+  const parts: string[] = []
+  if (hours > 0) {
+    parts.push(t('{n} 小时', '{n}h', { n: hours }))
+  }
+  if (minutes > 0) {
+    parts.push(t('{n} 分钟', '{n}m', { n: minutes }))
+  }
+  if (secs > 0) {
+    parts.push(t('{n} 秒', '{n}s', { n: secs }))
+  }
+  return parts.join(' ')
+}
+
+/// 当前临时便签的停留时间展示文本
+const ttlDisplay = computed(() => {
+  const note = selectedTempNote.value
+  if (!note || note.ttlSeconds === null) {
+    return t('不限', 'Unlimited')
+  }
+  return formatTtlDuration(note.ttlSeconds)
+})
+
+/// 当前临时便签是否设置了停留时间
+const hasTtl = computed(() => {
+  const note = selectedTempNote.value
+  return note !== null && note.ttlSeconds !== null
+})
+
+/// 秒数换算为弹窗内最合适的单位，便于继续微调
+function ttlToInput(seconds: number): {
+  value: string
+  unit: 'hour' | 'minute' | 'second'
+} {
+  if (seconds % 3600 === 0) {
+    return { value: String(seconds / 3600), unit: 'hour' }
+  }
+  if (seconds % 60 === 0) {
+    return { value: String(seconds / 60), unit: 'minute' }
+  }
+  return { value: String(seconds), unit: 'second' }
+}
+
+function openTtlDialog() {
+  if (kind.value !== 'temp' || selectedId.value === null) {
+    return
+  }
+  const seconds = selectedTempNote.value?.ttlSeconds ?? null
+  if (seconds !== null) {
+    const initial = ttlToInput(seconds)
+    ttlCustomValue.value = initial.value
+    ttlCustomUnit.value = initial.unit
+  } else {
+    ttlCustomValue.value = ''
+    ttlCustomUnit.value = 'minute'
+  }
+  ttlDialogError.value = ''
+  ttlDialogOpen.value = true
+  void nextTick(() => {
+    ttlInputEl.value?.focus()
+    ttlInputEl.value?.select()
+  })
+}
+
+function closeTtlDialog() {
+  if (ttlSaving.value) {
+    return
+  }
+  ttlDialogOpen.value = false
+  ttlDialogError.value = ''
+}
+
+/// 设置停留时间；seconds 为 null 表示不限
+async function applyTtlSeconds(seconds: number | null) {
   if (kind.value !== 'temp' || selectedId.value === null) {
     return
   }
   const id = selectedId.value
-  const raw = ttlHoursInput.value.trim()
-  const current = selectedTempNote.value
-  const fallback =
-    current && current.ttlHours !== null ? String(current.ttlHours) : ''
-
-  let hours: number | null = null
-  if (raw !== '') {
-    const parsed = Number(raw)
-    if (
-      !Number.isFinite(parsed) ||
-      !Number.isInteger(parsed) ||
-      parsed < 1 ||
-      parsed > 720
-    ) {
-      showError(
-        t('设置停留时间失败', 'Failed to set keep time'),
-        new Error(
-          t(
-            '请输入 1–720 的整数小时',
-            'Enter a whole number between 1 and 720 hours',
-          ),
-        ),
-      )
-      ttlHoursInput.value = fallback
-      return
-    }
-    hours = parsed
-  }
-
+  ttlSaving.value = true
   try {
-    const saved = await store.setTempTtl(id, hours)
-    if (selectedId.value === id && kind.value === 'temp') {
-      ttlHoursInput.value =
-        saved.ttlHours !== null ? String(saved.ttlHours) : ''
-    }
+    await store.setTempTtl(id, seconds)
     cancelTtlSuggestion()
     errorMessage.value = ''
+    ttlDialogOpen.value = false
+    ttlDialogError.value = ''
   } catch (error) {
-    ttlHoursInput.value = fallback
-    showError(t('设置停留时间失败', 'Failed to set keep time'), error)
+    if (ttlDialogOpen.value) {
+      ttlDialogError.value =
+        error instanceof Error ? error.message : String(error)
+    } else {
+      showError(t('设置停留时间失败', 'Failed to set keep time'), error)
+    }
+  } finally {
+    ttlSaving.value = false
   }
+}
+
+/// 从弹窗自定义输入换算秒数并应用
+function confirmTtlCustom() {
+  const raw = ttlCustomValue.value.trim()
+  const value = Number(raw)
+  const multiplier =
+    ttlCustomUnit.value === 'hour'
+      ? 3600
+      : ttlCustomUnit.value === 'minute'
+        ? 60
+        : 1
+  if (
+    raw === '' ||
+    !Number.isFinite(value) ||
+    !Number.isInteger(value) ||
+    value < 1 ||
+    value * multiplier > MAX_TTL_SECONDS
+  ) {
+    ttlDialogError.value = t(
+      '请输入有效的整数时间（1 秒到 720 小时）',
+      'Enter a whole number from 1 second to 720 hours',
+    )
+    return
+  }
+  ttlDialogError.value = ''
+  void applyTtlSeconds(value * multiplier)
+}
+
+/// 点击预设快速应用停留时间
+function applyTtlPreset(seconds: number) {
+  ttlDialogError.value = ''
+  void applyTtlSeconds(seconds)
 }
 
 /// 清空停留时间，恢复为不限
 function clearTtl() {
-  ttlHoursInput.value = ''
-  void applyTtl()
+  void applyTtlSeconds(null)
 }
 
 /// 最近一次请求过建议的「便签 + 正文」，避免同一内容重复消耗 Token
@@ -1400,7 +1492,7 @@ async function requestTtlSuggestion(
       selectedId.value === noteId &&
       content.value === source &&
       note !== null &&
-      note.ttlHours !== hours
+      note.ttlSeconds !== hours * 3600
     ) {
       aiTtlSuggestion.value = hours
       aiTtlNoteId.value = noteId
@@ -1418,8 +1510,7 @@ function applyAiTtl() {
   if (aiTtlSuggestion.value === null || aiTtlNoteId.value !== selectedId.value) {
     return
   }
-  ttlHoursInput.value = String(aiTtlSuggestion.value)
-  void applyTtl()
+  void applyTtlSeconds(aiTtlSuggestion.value * 3600)
 }
 
 function dismissAiTtl() {
@@ -2280,21 +2371,17 @@ onUnmounted(() => {
         :class="{ expired: currentExpired }"
       >
         <span class="ttl-caption">{{ t('停留', 'Keep') }}</span>
-        <input
-          v-model="ttlHoursInput"
-          class="ttl-input"
-          type="number"
-          min="1"
-          max="720"
-          step="1"
-          :placeholder="t('不限', '∞')"
-          :aria-label="t('停留小时数', 'Keep hours')"
-          @change="applyTtl"
-          @blur="applyTtl"
-        >
-        <span class="ttl-unit">{{ t('小时', 'h') }}</span>
+        <span class="ttl-value">{{ ttlDisplay }}</span>
         <button
-          v-if="ttlHoursInput"
+          type="button"
+          class="ttl-link"
+          :aria-label="t('修改停留时间', 'Edit keep time')"
+          @click="openTtlDialog"
+        >
+          {{ t('修改', 'Edit') }}
+        </button>
+        <button
+          v-if="hasTtl"
           type="button"
           class="ttl-link"
           @click="clearTtl"
@@ -2592,6 +2679,110 @@ onUnmounted(() => {
         </footer>
       </div>
     </div>
+    </Transition>
+
+    <Transition name="ttl-dialog">
+      <div
+        v-if="ttlDialogOpen"
+        class="ttl-overlay"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="t('修改停留时间', 'Edit keep time')"
+        @click.self="closeTtlDialog"
+        @keydown.esc.stop.prevent="closeTtlDialog"
+      >
+        <div class="ttl-card">
+          <header class="ttl-card-header">
+            <h3 class="ttl-card-title">
+              {{ t('修改停留时间', 'Edit keep time') }}
+            </h3>
+            <button
+              type="button"
+              class="ai-close"
+              :disabled="ttlSaving"
+              @click="closeTtlDialog"
+            >
+              {{ t('关闭', 'Close') }}
+            </button>
+          </header>
+
+          <p class="ttl-card-label">{{ t('常用预设', 'Presets') }}</p>
+          <div class="ttl-presets">
+            <button
+              v-for="preset in TTL_PRESETS"
+              :key="preset"
+              type="button"
+              class="ttl-preset"
+              :class="{ active: selectedTempNote?.ttlSeconds === preset }"
+              :disabled="ttlSaving"
+              @click="applyTtlPreset(preset)"
+            >
+              {{ formatTtlDuration(preset) }}
+            </button>
+          </div>
+
+          <p class="ttl-card-label">{{ t('自定义', 'Custom') }}</p>
+          <div class="ttl-custom-row">
+            <input
+              ref="ttlInputEl"
+              v-model="ttlCustomValue"
+              class="ttl-custom-input"
+              type="number"
+              min="1"
+              step="1"
+              :placeholder="t('不限', '∞')"
+              :aria-label="t('停留时间数值', 'Keep time value')"
+              @keydown.enter.prevent="confirmTtlCustom"
+            >
+            <select
+              v-model="ttlCustomUnit"
+              class="ttl-custom-unit"
+              :aria-label="t('停留时间单位', 'Keep time unit')"
+            >
+              <option value="hour">{{ t('小时', 'Hours') }}</option>
+              <option value="minute">{{ t('分钟', 'Minutes') }}</option>
+              <option value="second">{{ t('秒', 'Seconds') }}</option>
+            </select>
+          </div>
+          <p class="ttl-card-hint">
+            {{ t('范围 1 秒到 720 小时', 'From 1 second to 720 hours') }}
+          </p>
+          <p
+            v-if="ttlDialogError"
+            class="ttl-card-error"
+          >
+            {{ ttlDialogError }}
+          </p>
+
+          <footer class="ttl-card-actions">
+            <button
+              type="button"
+              class="ttl-action"
+              :disabled="ttlSaving"
+              @click="clearTtl"
+            >
+              {{ t('设为不限', 'No limit') }}
+            </button>
+            <span class="ttl-card-spacer" />
+            <button
+              type="button"
+              class="ttl-action"
+              :disabled="ttlSaving"
+              @click="closeTtlDialog"
+            >
+              {{ t('取消', 'Cancel') }}
+            </button>
+            <button
+              type="button"
+              class="ttl-action primary"
+              :disabled="ttlSaving"
+              @click="confirmTtlCustom"
+            >
+              {{ ttlSaving ? t('保存中…', 'Saving…') : t('确定', 'OK') }}
+            </button>
+          </footer>
+        </div>
+      </div>
     </Transition>
   </section>
 </template>
@@ -3057,20 +3248,8 @@ onUnmounted(() => {
   color: var(--text-muted);
 }
 
-.ttl-input {
-  width: 54px;
-  height: 20px;
-  padding: 0 6px;
-  border: 1px solid var(--divider);
-  border-radius: 6px;
-  background: var(--surface);
+.ttl-value {
   color: var(--text-primary);
-  font-family: inherit;
-  font-size: 10.5px;
-}
-
-.ttl-unit {
-  color: var(--text-muted);
 }
 
 .ttl-link {
@@ -3089,6 +3268,202 @@ onUnmounted(() => {
 
 .ttl-link.danger {
   color: #c05b5b;
+}
+
+/* 停留时间修改弹窗 */
+.ttl-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  background: rgba(12, 12, 20, 0.28);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+
+.ttl-dialog-enter-active,
+.ttl-dialog-leave-active {
+  transition: opacity 0.16s ease;
+}
+
+.ttl-dialog-enter-from,
+.ttl-dialog-leave-to {
+  opacity: 0;
+}
+
+.ttl-dialog-enter-active .ttl-card,
+.ttl-dialog-leave-active .ttl-card {
+  transition:
+    opacity 0.18s ease,
+    transform 0.18s ease;
+}
+
+.ttl-dialog-enter-from .ttl-card,
+.ttl-dialog-leave-to .ttl-card {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.97);
+}
+
+.ttl-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 320px;
+  padding: 12px;
+  border: 1px solid var(--divider);
+  border-radius: 12px;
+  background: var(--panel-bg);
+  box-shadow: var(--shadow);
+}
+
+.ttl-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.ttl-card-title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ttl-card-label {
+  margin: 0 0 6px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.ttl-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.ttl-preset {
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.ttl-preset:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.ttl-preset.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ttl-preset:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.ttl-custom-row {
+  display: flex;
+  gap: 6px;
+}
+
+.ttl-custom-input,
+.ttl-custom-unit {
+  height: 28px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.ttl-custom-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 8px;
+}
+
+.ttl-custom-unit {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  cursor: pointer;
+}
+
+.ttl-card-hint {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.ttl-card-error {
+  margin: 6px 0 0;
+  color: #c46a6a;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.ttl-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.ttl-card-spacer {
+  flex: 1 1 auto;
+}
+
+.ttl-action {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.ttl-action:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.ttl-action.primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: #fff;
+}
+
+.ttl-action.primary:hover:not(:disabled) {
+  background: var(--accent-strong);
+  color: #fff;
+}
+
+.ttl-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 
 .ttl-ai {

@@ -45,8 +45,8 @@ export interface TempNote {
   content: string
   tags: string[]
   category: string
-  /// 预计停留小时数；null 表示不限
-  ttlHours: number | null
+  /// 预计停留秒数；null 表示不限
+  ttlSeconds: number | null
   /// 到期时间（毫秒时间戳）；null 表示不限
   expiresAt: number | null
   /// 是否置顶；置顶便签排在列表最前
