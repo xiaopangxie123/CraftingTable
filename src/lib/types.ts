@@ -241,6 +241,8 @@ export interface Settings {
   sharePermanent: boolean
   /// 收取：允许同局域网设备通过浏览器发送备忘文本
   receiveEnabled: boolean
+  /// 收取服务端口，范围 1024–65535
+  receivePort: number
   /// P2 预留：边缘感应宽度
   edgeSenseWidth: number
   /// P2 预留：边缘触发时序

@@ -1591,6 +1591,61 @@ async function commitShareTunnelUrl() {
 const receiveInfo = ref<ReceiveInfo | null>(null)
 const receiveSettingsError = ref('')
 const savingReceive = ref(false)
+const receivePort = ref(String(settingsStore.settings.receivePort))
+
+watch(
+  () => settingsStore.settings.receivePort,
+  (value) => {
+    receivePort.value = String(value)
+  },
+)
+
+/// 保存收取端口；服务开启中时自动重启以应用新端口
+async function commitReceivePort() {
+  const parsed = Number.parseInt(receivePort.value, 10)
+  if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
+    receiveSettingsError.value = t(
+      '端口需为 1024-65535 的整数',
+      'Port must be an integer from 1024 to 65535',
+    )
+    receivePort.value = String(settingsStore.settings.receivePort)
+    return
+  }
+  receivePort.value = String(parsed)
+  if (parsed === settingsStore.settings.receivePort) {
+    return
+  }
+
+  savingReceive.value = true
+  receiveSettingsError.value = ''
+  try {
+    await saveSetting('receive_port', String(parsed))
+    settingsStore.updateLocal({ receivePort: parsed })
+    if (settingsStore.settings.receiveEnabled) {
+      // 端口变更需要重启收取服务才能生效
+      await stopReceive()
+      receiveInfo.value = null
+      try {
+        receiveInfo.value = await startReceive()
+      } catch (error) {
+        receiveSettingsError.value = errorText(
+          error,
+          t('启动收取服务失败', 'Failed to start receiving'),
+        )
+        console.warn('[settings] 重启收取服务失败', error)
+      }
+    }
+  } catch (error) {
+    receivePort.value = String(settingsStore.settings.receivePort)
+    receiveSettingsError.value = errorText(
+      error,
+      t('保存收取端口失败', 'Failed to save receive port'),
+    )
+    console.warn('[settings] 保存收取端口失败', error)
+  } finally {
+    savingReceive.value = false
+  }
+}
 
 /// 开启收取后同步服务状态：服务可能因端口占用而未能启动
 watch(
@@ -3080,6 +3135,25 @@ async function confirmClearHabitStats() {
               )
             }}
           </p>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="receive-port"
+            >
+              {{ t('端口', 'Port') }}
+            </label>
+            <input
+              id="receive-port"
+              v-model="receivePort"
+              class="text-input"
+              type="number"
+              min="1024"
+              max="65535"
+              :disabled="savingReceive"
+              @change="commitReceivePort"
+              @blur="commitReceivePort"
+            >
+          </div>
           <div
             v-if="settingsStore.settings.receiveEnabled"
             class="settings-row"
@@ -3100,8 +3174,9 @@ async function confirmClearHabitStats() {
                 receiveInfo?.active
                   ? ''
                   : t(
-                      '服务未启动，端口 8788 可能被占用',
-                      'Service not running; port 8788 may be in use',
+                      '服务未启动，端口 {port} 可能被占用',
+                      'Service not running; port {port} may be in use',
+                      { port: settingsStore.settings.receivePort },
                     )
               "
               @focus="selectReceiveUrl"
@@ -3116,8 +3191,9 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                '端口 8788，无密码保护，请仅在可信网络内开启。',
-                'Port 8788, no password — only enable on trusted networks.',
+                '端口 {port}，无密码保护，请仅在可信网络内开启。',
+                'Port {port}, no password — only enable on trusted networks.',
+                { port: settingsStore.settings.receivePort },
               )
             }}
           </p>

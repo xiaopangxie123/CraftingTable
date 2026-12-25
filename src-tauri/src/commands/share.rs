@@ -121,7 +121,7 @@ fn file_link(base_url: &str, session_token: &str, entry: &ShareEntry) -> ShareFi
     }
 }
 
-fn read_int_setting(conn: &Connection, key: &str, default: i64) -> i64 {
+pub(crate) fn read_int_setting(conn: &Connection, key: &str, default: i64) -> i64 {
     conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
         row.get::<_, String>(0)
     })

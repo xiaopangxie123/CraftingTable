@@ -201,6 +201,13 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
     let share_one_time = read_bool_setting(&conn, "share_one_time", defaults.share_one_time)?;
     let share_permanent = read_bool_setting(&conn, "share_permanent", defaults.share_permanent)?;
     let receive_enabled = read_bool_setting(&conn, "receive_enabled", defaults.receive_enabled)?;
+    let receive_port = read_int_setting(
+        &conn,
+        "receive_port",
+        defaults.receive_port,
+        1024,
+        65535,
+    )?;
     let edge_sense_width = read_int_setting(
         &conn,
         "edge_sense_width",
@@ -289,6 +296,7 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         share_one_time,
         share_permanent,
         receive_enabled,
+        receive_port,
         edge_sense_width,
         edge_trigger_delay_ms,
         edge_zone_offset_percent,
@@ -385,6 +393,10 @@ pub fn save_setting(
         "share_port" => match value.parse::<i64>() {
             Ok(port) if (1024..=65535).contains(&port) => {}
             _ => return Err("共享端口必须在 1024 到 65535 之间".to_string()),
+        },
+        "receive_port" => match value.parse::<i64>() {
+            Ok(port) if (1024..=65535).contains(&port) => {}
+            _ => return Err("收取端口必须在 1024 到 65535 之间".to_string()),
         },
         "share_ttl_minutes" => match value.parse::<i64>() {
             Ok(ttl) if (1..=1440).contains(&ttl) => {}
