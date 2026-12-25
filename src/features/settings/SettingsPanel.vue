@@ -1766,9 +1766,6 @@ async function confirmClearHabitStats() {
           >
             {{ languageError }}
           </p>
-          <p class="settings-hint">
-            {{ t('切换后立即生效。', 'Takes effect immediately.') }}
-          </p>
         </section>
 
         <section
@@ -1834,14 +1831,6 @@ async function confirmClearHabitStats() {
               @change="onAutoStartChange"
             >
           </div>
-          <p class="settings-hint">
-            {{
-              t(
-                '登录 Windows 后自动在托盘启动 CraftingTable。',
-                'Starts CraftingTable in the tray after you sign in to Windows.',
-              )
-            }}
-          </p>
           <p
             v-if="autoStartError"
             class="settings-error"
@@ -1873,14 +1862,6 @@ async function confirmClearHabitStats() {
               @change="onUpdateCheckChange"
             >
           </div>
-          <p class="settings-hint">
-            {{
-              t(
-                '启动时检查 GitHub 上的最新版本；发现新版本时显示提示，可一键前往下载。',
-                'Checks GitHub for the latest version at startup and offers a link to download it when available.',
-              )
-            }}
-          </p>
           <p
             v-if="updateCheckError"
             class="settings-error"
@@ -1975,8 +1956,8 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                '便签、剪贴板、设置等本地数据保存在该目录；已索引的原始文件不会被移动。存在临时便签时无法迁移。',
-                'Local data such as notes, clipboard history, and settings is stored here. Indexed source files are not moved. Migration is blocked while temporary notes exist.',
+                '只迁移本地数据，不移动已索引的源文件。',
+                'Moves local data only; indexed source files are not touched.',
               )
             }}
           </p>
@@ -2097,14 +2078,6 @@ async function confirmClearHabitStats() {
           >
             {{ uiScaleError }}
           </p>
-          <p class="settings-hint">
-            {{
-              t(
-                '修改后立即生效；缩放会同步调整主窗口尺寸与右侧触发区高度。',
-                'Changes apply immediately; scaling also adjusts the main window size and the trigger zone height.',
-              )
-            }}
-          </p>
         </section>
 
         <section
@@ -2184,8 +2157,8 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                '拖出文件夹时用 7-Zip 组件打包成 zip；关闭后按原目录结构直接拖出（由资源管理器复制）。',
-                'Folders are packed into a zip with the 7-Zip library. Turn this off to drag out the original folder structure instead.',
+                '关闭后按原目录结构直接拖出。',
+                'Off: drag out the original folder as-is.',
               )
             }}
           </p>
@@ -2294,8 +2267,8 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                '临时便签停止修改 3 秒后，从正文里识别你写的时间（如「1 小时后」「今晚 8 点」）并给出停留时长建议，不会自动设置；会产生额外 Token 消耗。',
-                'After you stop editing a temporary note for 3 seconds, the time you wrote (e.g. "in 1 hour", "tonight 8pm") is parsed into a suggested keep time. Never applied automatically; uses extra tokens.',
+                '仅给出建议，不会自动设置；会产生额外 Token 消耗。',
+                'Suggestions only, never applied automatically; uses extra tokens.',
               )
             }}
           </p>
@@ -2329,8 +2302,8 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                'AI 默认关闭；仅在点击「AI 整理 / AI 分组」或「测试连接」时联网，Key 仅保存在本地数据库。',
-                'AI is off by default. It only goes online when you click "AI organize / AI group" or "Test connection"; the key is stored only in the local database.',
+                '仅在主动点击时联网，Key 仅保存在本地。',
+                'Only goes online when you trigger it; the key stays local.',
               )
             }}
           </p>
@@ -2423,8 +2396,8 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                'OCR 默认关闭；在便签页点击「识图」选择图片后，才会把该图片发送到上述接口识别文字，结果直接写入一条临时便签。',
-                'OCR is off by default. When you click "OCR" in Notes and pick an image, only that image is sent to the endpoint above, and the recognized text is written into a temporary note.',
+                '仅在点击「识图」时联网，图片不会保存。',
+                'Only goes online when you click "OCR"; images are not saved.',
               )
             }}
           </p>
@@ -2458,12 +2431,7 @@ async function confirmClearHabitStats() {
             v-else-if="macros.length === 0 && !macroDraft"
             class="settings-hint"
           >
-            {{
-              t(
-                '还没有宏。宏可以把全局快捷键绑定到一组动作。',
-                'No macros yet. A macro binds a global shortcut to a set of actions.',
-              )
-            }}
+            {{ t('还没有宏。', 'No macros yet.') }}
           </p>
 
           <div
@@ -2898,17 +2866,8 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                '软件不内置内网穿透：请自行通过公网 IP + 端口转发，或使用第三方隧道工具把本机端口 {port} 映射到公网，再填写对应的公网地址。',
-                'No built-in tunneling: forward local port {port} via a public IP/port forwarding or a third-party tunnel, then enter the matching public address here.',
-                { port: String(settingsStore.settings.sharePort) },
-              )
-            }}
-          </p>
-          <p class="settings-hint">
-            {{
-              t(
-                '修改端口、公网地址或有效期后，需要停止并重新开始分享才会生效。',
-                'After changing the port, public address, or expiry, stop and restart sharing for the change to take effect.',
+                '修改后需重新开始分享才会生效。',
+                'Restart sharing for changes to take effect.',
               )
             }}
           </p>
@@ -2940,8 +2899,8 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                '开启后，同一局域网的手机或电脑可用浏览器打开下面的地址，把文字发送到本机，内容会自动加入临时便签；默认关闭，只在应用运行期间有效。',
-                'When enabled, a phone or another computer on the same LAN can open the address below and send text to this computer; the text becomes a temporary note. Off by default and only available while the app is running.',
+                '同一局域网的设备可用浏览器发送文字到临时便签；应用退出后停止服务。',
+                'Devices on the same LAN can send text to temporary notes via a browser; stops when the app exits.',
               )
             }}
           </p>
@@ -2981,8 +2940,8 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                '服务端口为 8788，不设密码：请只在可信网络内开启。启用“公网分享”并填写公网地址后，这里也会使用该地址，需自行把端口 8788 转发到本机。',
-                'The service listens on port 8788 without a password, so only enable it on trusted networks. When public sharing is enabled with a public address, that address is shown here too; forward port 8788 to this computer yourself.',
+                '端口 8788，无密码保护，请仅在可信网络内开启。',
+                'Port 8788, no password — only enable on trusted networks.',
               )
             }}
           </p>
@@ -3038,8 +2997,8 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                '关闭后不再提示；每天最多一次，仅在窗口隐藏时提醒。',
-                'When off, hints stop; at most once a day, only while the window is hidden.',
+                '每天最多一次，仅在窗口隐藏时提醒。',
+                'At most once a day, only while the window is hidden.',
               )
             }}
           </p>
@@ -3186,14 +3145,6 @@ async function confirmClearHabitStats() {
             class="settings-error"
           >
             {{ accentError }}
-          </p>
-          <p class="settings-hint">
-            {{
-              t(
-                '主题色立即生效，并随主题设置适配浅色与深色。',
-                'The accent color applies immediately and adapts to light and dark themes.',
-              )
-            }}
           </p>
         </section>
           </div>
