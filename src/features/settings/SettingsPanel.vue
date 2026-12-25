@@ -531,6 +531,7 @@ watch(
 onUnmounted(() => {
   stopRecording()
   stopMacroRecording()
+  clearReceiveStatusRetry()
   if (deleteDataNoticeTimer !== -1) {
     window.clearTimeout(deleteDataNoticeTimer)
     deleteDataNoticeTimer = -1
@@ -1715,6 +1716,8 @@ async function commitReceivePort() {
     return
   }
 
+  clearReceiveStatusRetry()
+  receiveStatusRetries = 0
   savingReceive.value = true
   receiveSettingsError.value = ''
   try {
@@ -1746,23 +1749,67 @@ async function commitReceivePort() {
   }
 }
 
-/// 开启收取后同步服务状态：服务可能因端口占用而未能启动
-watch(
-  () => settingsStore.settings.receiveEnabled,
-  (enabled) => {
-    if (!enabled) {
-      receiveInfo.value = null
+/// 收取状态轮询参数：应用启动时服务可能尚未绑定完成，未激活时短间隔重试
+const RECEIVE_STATUS_RETRY_MS = 400
+const RECEIVE_STATUS_MAX_RETRIES = 8
+let receiveStatusTimer = -1
+let receiveStatusRetries = 0
+
+function clearReceiveStatusRetry() {
+  if (receiveStatusTimer !== -1) {
+    window.clearTimeout(receiveStatusTimer)
+    receiveStatusTimer = -1
+  }
+}
+
+/// 读取收取服务状态；未激活时自动重试，避免启动竞态误显示「端口被占用」
+async function refreshReceiveStatus() {
+  clearReceiveStatusRetry()
+  if (!settingsStore.settings.receiveEnabled) {
+    receiveInfo.value = null
+    receiveStatusRetries = 0
+    return
+  }
+  try {
+    const info = await getReceiveStatus()
+    receiveInfo.value = info
+    if (info.active) {
+      receiveStatusRetries = 0
       return
     }
-    void getReceiveStatus()
-      .then((info) => {
-        receiveInfo.value = info
-      })
-      .catch((error) => {
-        console.warn('[settings] 读取收取状态失败', error)
-      })
+    if (receiveStatusRetries < RECEIVE_STATUS_MAX_RETRIES) {
+      receiveStatusRetries += 1
+      receiveStatusTimer = window.setTimeout(() => {
+        receiveStatusTimer = -1
+        void refreshReceiveStatus()
+      }, RECEIVE_STATUS_RETRY_MS)
+    }
+  } catch (error) {
+    console.warn('[settings] 读取收取状态失败', error)
+  }
+}
+
+/// 开启收取或设置加载后同步服务状态
+watch(
+  () => settingsStore.settings.receiveEnabled,
+  () => {
+    receiveStatusRetries = 0
+    void refreshReceiveStatus()
   },
   { immediate: true },
+)
+
+/// 打开设置面板时重新读取一次，确保显示的是当前服务状态
+watch(
+  () => uiStore.settingsOpen,
+  (open) => {
+    if (open) {
+      receiveStatusRetries = 0
+      void refreshReceiveStatus()
+    } else {
+      clearReceiveStatusRetry()
+    }
+  },
 )
 
 async function onReceiveChange(event: Event) {
@@ -1773,6 +1820,8 @@ async function onReceiveChange(event: Event) {
     return
   }
 
+  clearReceiveStatusRetry()
+  receiveStatusRetries = 0
   savingReceive.value = true
   receiveSettingsError.value = ''
   try {
