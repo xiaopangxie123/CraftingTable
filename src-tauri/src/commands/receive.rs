@@ -135,15 +135,36 @@ button {
 button:disabled { opacity: 0.55; cursor: default; }
 .status { min-height: 20px; margin: 12px 0 0; font-size: 13px; color: #6b6b70; }
 .status.error { color: #d0342c; }
+.status.success { color: #1f9d55; font-weight: 600; }
+.toast {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  z-index: 10;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: #1f9d55;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -12px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
 @media (prefers-color-scheme: dark) {
   body { background: #161618; color: #ececf1; }
   main { background: #202024; box-shadow: none; }
   input[type=password], textarea { border-color: #3a3a40; }
   .hint, .status { color: #9b9ba3; }
+  .status.success { color: #4ade80; }
 }
 </style>
 </head>
 <body>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
 <main>
   <h1>发送到 CraftingTable</h1>
   <p class="hint">内容会作为一条临时便签出现在电脑上，退出 CraftingTable 后即丢失。</p>
@@ -157,25 +178,39 @@ var text = document.getElementById('text');
 var btn = document.getElementById('send');
 var status = document.getElementById('status');
 var pwd = document.getElementById('password');
+var toast = document.getElementById('toast');
+var toastTimer = null;
 
-function setStatus(message, isError) {
+function setStatus(message, kind) {
   status.textContent = message;
-  status.className = isError ? 'status error' : 'status';
+  status.className = kind ? 'status ' + kind : 'status';
+}
+
+function showToast(message) {
+  toast.textContent = message;
+  toast.classList.add('show');
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+  }
+  toastTimer = setTimeout(function () {
+    toast.classList.remove('show');
+    toastTimer = null;
+  }, 2200);
 }
 
 async function send() {
   var value = text.value.trim();
   if (!value) {
-    setStatus('内容不能为空', true);
+    setStatus('内容不能为空', 'error');
     return;
   }
   if (pwd && !pwd.value) {
-    setStatus('请输入访问密码', true);
+    setStatus('请输入访问密码', 'error');
     pwd.focus();
     return;
   }
   btn.disabled = true;
-  setStatus('发送中…', false);
+  setStatus('发送中…', '');
   try {
     var res = await fetch('/receive', {
       method: 'POST',
@@ -188,10 +223,11 @@ async function send() {
       throw new Error((await res.text()) || '发送失败');
     }
     text.value = '';
-    setStatus('已发送，可以继续写下一段', false);
+    setStatus('已发送到电脑，可以继续写下一段', 'success');
+    showToast('发送成功');
     text.focus();
   } catch (err) {
-    setStatus(err && err.message ? err.message : '发送失败，请确认电脑端已开启收取', true);
+    setStatus(err && err.message ? err.message : '发送失败，请确认电脑端已开启收取', 'error');
   } finally {
     btn.disabled = false;
   }
