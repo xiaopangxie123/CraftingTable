@@ -208,6 +208,17 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         1024,
         65535,
     )?;
+    let receive_password_enabled = read_bool_setting(
+        &conn,
+        "receive_password_enabled",
+        defaults.receive_password_enabled,
+    )?;
+    let receive_password = read_text_setting(
+        &conn,
+        "receive_password",
+        &defaults.receive_password,
+        128,
+    )?;
     let edge_sense_width = read_int_setting(
         &conn,
         "edge_sense_width",
@@ -297,6 +308,8 @@ pub fn get_settings(state: tauri::State<AppState>) -> Result<Settings, String> {
         share_permanent,
         receive_enabled,
         receive_port,
+        receive_password_enabled,
+        receive_password,
         edge_sense_width,
         edge_trigger_delay_ms,
         edge_zone_offset_percent,
@@ -398,6 +411,36 @@ pub fn save_setting(
             Ok(port) if (1024..=65535).contains(&port) => {}
             _ => return Err("收取端口必须在 1024 到 65535 之间".to_string()),
         },
+        "receive_password_enabled" => {
+            if value != "true" && value != "false" {
+                return Err("收取密码保护只能是 true 或 false".to_string());
+            }
+            if value == "true" {
+                let conn = state
+                    .db
+                    .lock()
+                    .map_err(|_| "数据库连接锁不可用".to_string())?;
+                let password = read_text_setting(&conn, "receive_password", "", 128)?;
+                if password.trim().is_empty() {
+                    return Err("请先设置收取密码".to_string());
+                }
+            }
+        }
+        "receive_password" => {
+            if value.chars().count() > 128 {
+                return Err("收取密码长度不能超过 128 个字符".to_string());
+            }
+            if value.trim().is_empty() {
+                let conn = state
+                    .db
+                    .lock()
+                    .map_err(|_| "数据库连接锁不可用".to_string())?;
+                let enabled = read_bool_setting(&conn, "receive_password_enabled", false)?;
+                if enabled {
+                    return Err("收取密码保护开启时密码不能为空".to_string());
+                }
+            }
+        }
         "share_ttl_minutes" => match value.parse::<i64>() {
             Ok(ttl) if (1..=1440).contains(&ttl) => {}
             _ => return Err("共享有效期必须在 1 到 1440 分钟之间".to_string()),

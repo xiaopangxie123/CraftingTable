@@ -151,6 +151,11 @@ const MIGRATIONS: &[&str] = &[
     r#"
     INSERT OR IGNORE INTO settings (key, value) VALUES ('receive_port', '8788');
     "#,
+    // v19：收取密码保护，默认关闭
+    r#"
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('receive_password_enabled', 'false');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('receive_password', '');
+    "#,
 ];
 
 /// 打开（或创建）数据库并执行迁移

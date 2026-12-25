@@ -5,7 +5,7 @@
 use std::sync::{Mutex as StdMutex, OnceLock};
 
 use axum::extract::{DefaultBodyLimit, State as AxumState};
-use axum::http::{header::CONTENT_TYPE, HeaderValue, StatusCode};
+use axum::http::{header::CONTENT_TYPE, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
@@ -93,6 +93,18 @@ main {
 }
 h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
 .hint { margin: 0 0 14px; font-size: 13px; line-height: 1.6; color: #6b6b70; }
+input[type=password] {
+  width: 100%;
+  margin-bottom: 10px;
+  padding: 12px;
+  border: 1px solid #d8d8dc;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 15px;
+}
+input[type=password]:focus { outline: 2px solid #6c5ce7; outline-offset: -1px; border-color: transparent; }
 textarea {
   width: 100%;
   min-height: 180px;
@@ -126,7 +138,7 @@ button:disabled { opacity: 0.55; cursor: default; }
 @media (prefers-color-scheme: dark) {
   body { background: #161618; color: #ececf1; }
   main { background: #202024; box-shadow: none; }
-  textarea { border-color: #3a3a40; }
+  input[type=password], textarea { border-color: #3a3a40; }
   .hint, .status { color: #9b9ba3; }
 }
 </style>
@@ -135,6 +147,7 @@ button:disabled { opacity: 0.55; cursor: default; }
 <main>
   <h1>发送到 CraftingTable</h1>
   <p class="hint">内容会作为一条临时便签出现在电脑上，退出 CraftingTable 后即丢失。</p>
+  <!--PASSWORD_FIELD-->
   <textarea id="text" placeholder="写点什么…" autofocus></textarea>
   <button id="send" type="button">发送</button>
   <p id="status" class="status" role="status"></p>
@@ -143,6 +156,7 @@ button:disabled { opacity: 0.55; cursor: default; }
 var text = document.getElementById('text');
 var btn = document.getElementById('send');
 var status = document.getElementById('status');
+var pwd = document.getElementById('password');
 
 function setStatus(message, isError) {
   status.textContent = message;
@@ -155,13 +169,20 @@ async function send() {
     setStatus('内容不能为空', true);
     return;
   }
+  if (pwd && !pwd.value) {
+    setStatus('请输入访问密码', true);
+    pwd.focus();
+    return;
+  }
   btn.disabled = true;
   setStatus('发送中…', false);
   try {
     var res = await fetch('/receive', {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-      body: value
+      headers: pwd
+        ? { 'Content-Type': 'application/json;charset=UTF-8' }
+        : { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: pwd ? JSON.stringify({ text: value, password: pwd.value }) : value
     });
     if (!res.ok) {
       throw new Error((await res.text()) || '发送失败');
@@ -182,12 +203,39 @@ text.addEventListener('keydown', function (event) {
     send();
   }
 });
+if (pwd) {
+  pwd.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      send();
+    }
+  });
+}
 </script>
 </body>
 </html>"##;
 
-async fn page_handler() -> Response {
-    let mut response = RECEIVE_PAGE.into_response();
+/// 读取密码保护开关与当前密码
+fn receive_auth(app: &AppHandle) -> (bool, String) {
+    let state = app.state::<AppState>();
+    let Ok(conn) = state.db.lock() else {
+        return (false, String::new());
+    };
+    (
+        read_bool_setting(&conn, "receive_password_enabled", false),
+        read_text_setting(&conn, "receive_password", ""),
+    )
+}
+
+async fn page_handler(AxumState(app): AxumState<AppHandle>) -> Response {
+    let (password_enabled, _) = receive_auth(&app);
+    let password_field = if password_enabled {
+        "<input id=\"password\" type=\"password\" placeholder=\"访问密码\" autocomplete=\"current-password\" />"
+    } else {
+        ""
+    };
+    let html = RECEIVE_PAGE.replace("<!--PASSWORD_FIELD-->", password_field);
+    let mut response = html.into_response();
     response.headers_mut().insert(
         CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
@@ -196,8 +244,41 @@ async fn page_handler() -> Response {
 }
 
 /// 接收一段文本并写入临时便签
-async fn receive_handler(AxumState(app): AxumState<AppHandle>, body: String) -> Response {
-    let text = body.trim();
+async fn receive_handler(
+    AxumState(app): AxumState<AppHandle>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let (password_enabled, password) = receive_auth(&app);
+    let text = if password_enabled {
+        // 开启密码保护后，页面以 JSON 提交正文与密码
+        let is_json = headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.to_ascii_lowercase().starts_with("application/json"))
+            .unwrap_or(false);
+        if !is_json {
+            return (StatusCode::UNAUTHORIZED, "需要密码").into_response();
+        }
+        let Ok(payload) = serde_json::from_str::<serde_json::Value>(&body) else {
+            return (StatusCode::BAD_REQUEST, "请求格式无效").into_response();
+        };
+        let provided = payload
+            .get("password")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        if password.is_empty() || provided != password {
+            return (StatusCode::UNAUTHORIZED, "密码错误").into_response();
+        }
+        payload
+            .get("text")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    } else {
+        body.trim().to_string()
+    };
     if text.is_empty() {
         return (StatusCode::BAD_REQUEST, "内容不能为空").into_response();
     }

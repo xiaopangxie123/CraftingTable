@@ -243,6 +243,10 @@ export interface Settings {
   receiveEnabled: boolean
   /// 收取服务端口，范围 1024–65535
   receivePort: number
+  /// 收取页面是否开启密码保护
+  receivePasswordEnabled: boolean
+  /// 收取页面访问密码
+  receivePassword: string
   /// P2 预留：边缘感应宽度
   edgeSenseWidth: number
   /// P2 预留：边缘触发时序

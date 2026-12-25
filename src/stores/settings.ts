@@ -29,6 +29,8 @@ const DEFAULT_SETTINGS: Settings = {
   sharePermanent: false,
   receiveEnabled: false,
   receivePort: 8788,
+  receivePasswordEnabled: false,
+  receivePassword: '',
   edgeSenseWidth: 8,
   edgeTriggerDelayMs: 150,
   edgeZoneOffsetPercent: 0,

@@ -1592,6 +1592,9 @@ const receiveInfo = ref<ReceiveInfo | null>(null)
 const receiveSettingsError = ref('')
 const savingReceive = ref(false)
 const receivePort = ref(String(settingsStore.settings.receivePort))
+const receivePassword = ref(settingsStore.settings.receivePassword)
+const savingReceivePassword = ref(false)
+const receivePasswordInputEl = ref<HTMLInputElement | null>(null)
 
 watch(
   () => settingsStore.settings.receivePort,
@@ -1599,6 +1602,102 @@ watch(
     receivePort.value = String(value)
   },
 )
+watch(
+  () => settingsStore.settings.receivePassword,
+  (value) => {
+    receivePassword.value = value
+  },
+)
+
+/// 切换收取密码保护；开启前要求已填写密码
+async function onReceivePasswordEnabledChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.receivePasswordEnabled
+  if (next === current) {
+    return
+  }
+  if (next) {
+    // 输入框失焦保存与开关点击可能同时发生，先确保密码已落库再开启
+    if (receivePassword.value !== settingsStore.settings.receivePassword) {
+      const saved = await commitReceivePassword()
+      if (!saved) {
+        input.checked = false
+        return
+      }
+    }
+    if (settingsStore.settings.receivePassword.trim() === '') {
+      input.checked = false
+      receiveSettingsError.value = t(
+        '请先填写访问密码',
+        'Set an access password first',
+      )
+      receivePasswordInputEl.value?.focus()
+      return
+    }
+  }
+
+  savingReceivePassword.value = true
+  receiveSettingsError.value = ''
+  try {
+    await saveSetting('receive_password_enabled', next ? 'true' : 'false')
+    settingsStore.updateLocal({ receivePasswordEnabled: next })
+  } catch (error) {
+    input.checked = current
+    receiveSettingsError.value = errorText(
+      error,
+      t('切换密码保护失败', 'Failed to toggle password protection'),
+    )
+    console.warn('[settings] 切换收取密码保护失败', error)
+  } finally {
+    savingReceivePassword.value = false
+  }
+}
+
+/// 保存收取访问密码；修改后立即生效，无需重启服务
+async function commitReceivePassword(): Promise<boolean> {
+  const value = receivePassword.value
+  if (value === settingsStore.settings.receivePassword) {
+    return true
+  }
+  if (Array.from(value).length > 128) {
+    receiveSettingsError.value = t(
+      '密码长度不能超过 128 个字符',
+      'Password cannot exceed 128 characters',
+    )
+    receivePassword.value = settingsStore.settings.receivePassword
+    return false
+  }
+  if (
+    value.trim() === '' &&
+    settingsStore.settings.receivePasswordEnabled
+  ) {
+    receiveSettingsError.value = t(
+      '密码保护开启时密码不能为空',
+      'Password cannot be empty while protection is on',
+    )
+    receivePassword.value = settingsStore.settings.receivePassword
+    return false
+  }
+
+  savingReceivePassword.value = true
+  receiveSettingsError.value = ''
+  try {
+    await saveSetting('receive_password', value)
+    settingsStore.updateLocal({ receivePassword: value })
+    return true
+  } catch (error) {
+    receivePassword.value = settingsStore.settings.receivePassword
+    receiveSettingsError.value = errorText(
+      error,
+      t('保存收取密码失败', 'Failed to save receive password'),
+    )
+    console.warn('[settings] 保存收取密码失败', error)
+    return false
+  } finally {
+    savingReceivePassword.value = false
+  }
+}
 
 /// 保存收取端口；服务开启中时自动重启以应用新端口
 async function commitReceivePort() {
@@ -3154,6 +3253,50 @@ async function confirmClearHabitStats() {
               @blur="commitReceivePort"
             >
           </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="receive-password-enabled"
+            >
+              {{ t('密码保护', 'Password protection') }}
+            </label>
+            <input
+              id="receive-password-enabled"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.receivePasswordEnabled"
+              :disabled="savingReceivePassword"
+              @change="onReceivePasswordEnabledChange"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="receive-password"
+            >
+              {{ t('访问密码', 'Access password') }}
+            </label>
+            <input
+              id="receive-password"
+              ref="receivePasswordInputEl"
+              v-model="receivePassword"
+              class="text-input"
+              type="password"
+              autocomplete="new-password"
+              :placeholder="t('未设置', 'Not set')"
+              :disabled="savingReceivePassword"
+              @change="commitReceivePassword"
+              @blur="commitReceivePassword"
+            >
+          </div>
+          <p class="settings-hint">
+            {{
+              t(
+                '开启后访问页面需输入密码；修改密码后立即生效。',
+                'When enabled, the page requires the password; password changes take effect immediately.',
+              )
+            }}
+          </p>
           <div
             v-if="settingsStore.settings.receiveEnabled"
             class="settings-row"
@@ -3190,11 +3333,17 @@ async function confirmClearHabitStats() {
           </p>
           <p class="settings-hint">
             {{
-              t(
-                '端口 {port}，无密码保护，请仅在可信网络内开启。',
-                'Port {port}, no password — only enable on trusted networks.',
-                { port: settingsStore.settings.receivePort },
-              )
+              settingsStore.settings.receivePasswordEnabled
+                ? t(
+                    '端口 {port}，已开启密码保护。',
+                    'Port {port}, password protection is on.',
+                    { port: settingsStore.settings.receivePort },
+                  )
+                : t(
+                    '端口 {port}，未设置密码保护，请仅在可信网络内开启。',
+                    'Port {port}, no password protection — only enable on trusted networks.',
+                    { port: settingsStore.settings.receivePort },
+                  )
             }}
           </p>
         </section>
