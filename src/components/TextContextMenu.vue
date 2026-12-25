@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { readClipboardText, writeClipboardText } from '../lib/api'
 import {
   extraContextActions,
+  pasteHandlers,
   type ContextMenuAction,
 } from '../lib/contextActions'
 import { t } from '../lib/i18n'
@@ -186,16 +187,22 @@ async function handlePaste() {
   }
 
   try {
-    const text = await readClipboardText()
-    if (!text) {
+    restoreRange(field)
+    // 剪贴板只有图片时读取文本会失败，按空文本处理并交给图片粘贴处理器
+    const text = await readClipboardText().catch(() => '')
+    if (text) {
+      if (!document.execCommand('insertText', false, text)) {
+        const start = field.selectionStart ?? field.value.length
+        const end = field.selectionEnd ?? start
+        field.setRangeText(text, start, end, 'end')
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      }
       return
     }
-    restoreRange(field)
-    if (!document.execCommand('insertText', false, text)) {
-      const start = field.selectionStart ?? field.value.length
-      const end = field.selectionEnd ?? start
-      field.setRangeText(text, start, end, 'end')
-      field.dispatchEvent(new Event('input', { bubbles: true }))
+    for (const handler of pasteHandlers.value) {
+      if (await handler(field)) {
+        return
+      }
     }
   } catch (error) {
     console.warn('[context-menu] 粘贴失败', error)

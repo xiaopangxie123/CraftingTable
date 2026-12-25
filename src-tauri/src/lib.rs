@@ -111,6 +111,13 @@ pub fn run() {
                 first_launch: std::sync::atomic::AtomicBool::new(first_launch),
             };
             log::info!("数据目录：{}", app_state.storage.root.display());
+            // 允许预览区通过资源协议读取数据目录 images 下的便签图片
+            if let Err(err) = app
+                .asset_protocol_scope()
+                .allow_directory(&app_state.storage.images, true)
+            {
+                log::warn!("允许访问便签图片目录失败：{err}");
+            }
             if let Err(err) = commands::autostart::sync_auto_start(&app_state) {
                 log::warn!("同步开机自启设置失败：{err}");
             }
@@ -238,6 +245,9 @@ pub fn run() {
             commands::ai::ai_polish_note,
             commands::ai::ai_suggest_ttl,
             commands::ocr::ocr_image,
+            commands::ocr::ocr_clipboard_image,
+            commands::images::save_image_data,
+            commands::images::save_clipboard_image,
             commands::autostart::set_auto_start,
             commands::settings::get_settings,
             commands::settings::save_setting,
@@ -277,6 +287,7 @@ pub fn run() {
             commands::welcome::take_first_launch,
             commands::welcome::open_readme,
             commands::storage::get_storage_info,
+            commands::storage::delete_app_data,
             commands::storage::migrate_storage,
             commands::storage::restart_app,
             commands::update::check_update,

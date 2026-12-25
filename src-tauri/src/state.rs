@@ -32,6 +32,8 @@ pub struct StoragePaths {
     pub files: PathBuf,
     pub trash: PathBuf,
     pub logs: PathBuf,
+    /// 便签正文插入的图片，随数据目录一并迁移
+    pub images: PathBuf,
     pub db: PathBuf,
 }
 
@@ -227,6 +229,17 @@ pub fn process_cleanup(app: &tauri::AppHandle, active_db: &Path) {
             log::warn!("跳过删除当前数据库：{}", candidate.display());
             continue;
         }
+        // 迁移后的旧图片目录按目录整体删除
+        if candidate.is_dir() {
+            match fs::remove_dir_all(&candidate) {
+                Ok(()) => log::info!("已删除旧数据目录：{}", candidate.display()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    log::warn!("删除旧数据目录 {} 失败：{err}", candidate.display())
+                }
+            }
+            continue;
+        }
         match fs::remove_file(&candidate) {
             Ok(()) => log::info!("已删除旧数据文件：{}", candidate.display()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -241,13 +254,20 @@ fn build_storage(root: PathBuf) -> StoragePaths {
         files: root.join("files"),
         trash: root.join("trash"),
         logs: root.join("logs"),
+        images: root.join("images"),
         db: root.join("craftingtable.db"),
         root,
     }
 }
 
 fn ensure_dirs(storage: &StoragePaths) -> Result<(), String> {
-    for dir in [&storage.root, &storage.files, &storage.trash, &storage.logs] {
+    for dir in [
+        &storage.root,
+        &storage.files,
+        &storage.trash,
+        &storage.logs,
+        &storage.images,
+    ] {
         fs::create_dir_all(dir)
             .map_err(|err| format!("创建目录 {} 失败：{err}", dir.display()))?;
     }

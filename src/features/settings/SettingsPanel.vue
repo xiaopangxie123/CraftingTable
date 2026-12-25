@@ -5,6 +5,7 @@ import {
   aiTestConnection,
   clearHabitStats,
   createMacro,
+  deleteAppData,
   deleteMacro,
   getHabitSummary,
   getReceiveStatus,
@@ -23,6 +24,7 @@ import {
 } from '../../lib/api'
 import { t } from '../../lib/i18n'
 import type {
+  DeleteDataScope,
   HabitSummary,
   Language,
   Macro,
@@ -236,6 +238,144 @@ async function confirmStorageMigration() {
   }
 }
 
+/* ---------- 删除数据 ---------- */
+
+const deleteDialogOpen = ref(false)
+const deleteDataConfirm = ref<DeleteDataScope | null>(null)
+const deletingData = ref(false)
+const deleteDataError = ref('')
+const deleteDataNotice = ref('')
+/// 删除成功提示自动消失计时器
+let deleteDataNoticeTimer = -1
+
+function showDeleteDataNotice(text: string) {
+  deleteDataNotice.value = text
+  if (deleteDataNoticeTimer !== -1) {
+    window.clearTimeout(deleteDataNoticeTimer)
+  }
+  deleteDataNoticeTimer = window.setTimeout(() => {
+    deleteDataNotice.value = ''
+    deleteDataNoticeTimer = -1
+  }, 3000)
+}
+
+function clearDeleteDataNotice() {
+  deleteDataNotice.value = ''
+  if (deleteDataNoticeTimer !== -1) {
+    window.clearTimeout(deleteDataNoticeTimer)
+    deleteDataNoticeTimer = -1
+  }
+}
+
+const deleteConfirmTitle = computed(() => {
+  switch (deleteDataConfirm.value) {
+    case 'database':
+      return t('确认删除数据库？', 'Delete the database?')
+    case 'images':
+      return t('确认删除全部图片？', 'Delete all images?')
+    case 'all':
+      return t('确认删除全部数据？', 'Delete all data?')
+    default:
+      return ''
+  }
+})
+
+const deleteConfirmHint = computed(() => {
+  switch (deleteDataConfirm.value) {
+    case 'database':
+      return t(
+        '将永久删除所有永久便签、文件索引、剪贴板历史、宏、自定义功能与设置，未升华的临时便签也会丢失；应用会自动重启并恢复默认设置。',
+        'All permanent notes, file index, clipboard history, macros, custom actions and settings will be permanently deleted, and temporary notes will be lost. The app restarts with default settings.',
+      )
+    case 'images':
+      return t(
+        '将永久删除数据目录 images 下的全部图片，正文中的图片引用将失效。',
+        'All images under the data folder’s images directory will be permanently deleted, and image references in notes will stop working.',
+      )
+    case 'all':
+      return t(
+        '将永久删除数据库与全部图片，未升华的临时便签也会丢失；应用会自动重启并恢复默认设置。',
+        'The database and all images will be permanently deleted, and temporary notes will be lost. The app restarts with default settings.',
+      )
+    default:
+      return ''
+  }
+})
+
+function openDeleteDataDialog() {
+  if (deletingData.value) {
+    return
+  }
+  deleteDataError.value = ''
+  clearDeleteDataNotice()
+  deleteDataConfirm.value = null
+  deleteDialogOpen.value = true
+}
+
+/// Esc 只操作弹窗（确认步骤返回选择步骤），不触发全局隐藏窗口
+function onDeleteDialogKeydown(event: KeyboardEvent) {
+  if (!deleteDialogOpen.value || event.key !== 'Escape') {
+    return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  if (deletingData.value) {
+    return
+  }
+  if (deleteDataConfirm.value !== null) {
+    deleteDataConfirm.value = null
+  } else {
+    deleteDialogOpen.value = false
+  }
+}
+
+watch(deleteDialogOpen, (open) => {
+  if (open) {
+    window.addEventListener('keydown', onDeleteDialogKeydown, true)
+  } else {
+    window.removeEventListener('keydown', onDeleteDialogKeydown, true)
+  }
+})
+
+function closeDeleteDataDialog() {
+  if (deletingData.value) {
+    return
+  }
+  deleteDialogOpen.value = false
+  deleteDataConfirm.value = null
+}
+
+async function confirmDeleteData() {
+  const scope = deleteDataConfirm.value
+  if (!scope || deletingData.value) {
+    return
+  }
+  deletingData.value = true
+  deleteDataError.value = ''
+  try {
+    await deleteAppData(scope)
+    deleteDialogOpen.value = false
+    deleteDataConfirm.value = null
+    if (scope === 'images') {
+      showDeleteDataNotice(t('已删除全部便签图片', 'All note images were deleted'))
+    } else {
+      // 删除数据库或全部数据后由后端异步重启应用
+      showDeleteDataNotice(t('正在重启应用…', 'Restarting the app…'))
+      await restartApp()
+    }
+  } catch (error) {
+    deleteDialogOpen.value = false
+    deleteDataConfirm.value = null
+    deleteDataError.value = errorText(
+      error,
+      t('删除数据失败', 'Failed to delete data'),
+    )
+    console.warn('[settings] 删除数据失败', error)
+  } finally {
+    deletingData.value = false
+  }
+}
+
 /* ---------- 快捷键录制 ---------- */
 
 const recording = ref(false)
@@ -391,6 +531,10 @@ watch(
 onUnmounted(() => {
   stopRecording()
   stopMacroRecording()
+  if (deleteDataNoticeTimer !== -1) {
+    window.clearTimeout(deleteDataNoticeTimer)
+    deleteDataNoticeTimer = -1
+  }
 })
 
 /* ---------- 边缘触发设置 ---------- */
@@ -1961,6 +2105,38 @@ async function confirmClearHabitStats() {
               )
             }}
           </p>
+
+          <div class="settings-row">
+            <span class="settings-label">{{ t('删除数据', 'Delete data') }}</span>
+            <button
+              type="button"
+              class="settings-action danger"
+              :disabled="deletingData"
+              @click="openDeleteDataDialog"
+            >
+              {{ t('删除数据…', 'Delete data…') }}
+            </button>
+          </div>
+          <p class="settings-hint">
+            {{
+              t(
+                '可选择只删数据库、只删图片或全部删除。',
+                'You can choose to delete only the database, only images, or everything.',
+              )
+            }}
+          </p>
+          <p
+            v-if="deleteDataError"
+            class="settings-error"
+          >
+            {{ deleteDataError }}
+          </p>
+          <p
+            v-else-if="deleteDataNotice"
+            class="settings-hint"
+          >
+            {{ deleteDataNotice }}
+          </p>
         </section>
 
         <section
@@ -3150,6 +3326,125 @@ async function confirmClearHabitStats() {
           </div>
         </Transition>
       </div>
+
+      <Teleport to="body">
+        <div
+          v-if="deleteDialogOpen"
+          class="data-dialog-overlay"
+          @click.self="closeDeleteDataDialog"
+        >
+          <div
+            class="data-dialog-card"
+            role="dialog"
+            aria-modal="true"
+            :aria-label="t('删除数据', 'Delete data')"
+          >
+            <template v-if="deleteDataConfirm === null">
+              <p class="data-dialog-title">
+                {{ t('删除数据', 'Delete data') }}
+              </p>
+              <p class="data-dialog-hint">
+                {{
+                  t(
+                    '请选择要删除的内容，删除后无法恢复。',
+                    'Choose what to delete. This cannot be undone.',
+                  )
+                }}
+              </p>
+              <div class="data-dialog-options">
+                <button
+                  type="button"
+                  class="data-option"
+                  @click="deleteDataConfirm = 'database'"
+                >
+                  <strong>{{ t('只删数据库', 'Database only') }}</strong>
+                  <span>
+                    {{
+                      t(
+                        '永久便签、文件索引、剪贴板历史、宏、自定义功能与设置',
+                        'Permanent notes, file index, clipboard history, macros, custom actions and settings',
+                      )
+                    }}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="data-option"
+                  @click="deleteDataConfirm = 'images'"
+                >
+                  <strong>{{ t('只删照片', 'Images only') }}</strong>
+                  <span>
+                    {{
+                      t(
+                        '便签正文中插入的图片',
+                        'Images inserted into notes',
+                      )
+                    }}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="data-option danger"
+                  @click="deleteDataConfirm = 'all'"
+                >
+                  <strong>{{ t('全部删除', 'Delete all') }}</strong>
+                  <span>
+                    {{
+                      t(
+                        '数据库与全部图片一并删除',
+                        'Both the database and all images',
+                      )
+                    }}
+                  </span>
+                </button>
+              </div>
+              <div class="data-dialog-actions">
+                <button
+                  type="button"
+                  class="plain-btn"
+                  @click="closeDeleteDataDialog"
+                >
+                  {{ t('取消', 'Cancel') }}
+                </button>
+              </div>
+            </template>
+
+            <template v-else>
+              <p class="data-dialog-title">
+                {{ deleteConfirmTitle }}
+              </p>
+              <p class="data-dialog-hint">
+                {{ deleteConfirmHint }}
+              </p>
+              <p class="data-dialog-warning">
+                {{ t('此操作无法恢复。', 'This cannot be undone.') }}
+              </p>
+              <div class="data-dialog-actions">
+                <button
+                  type="button"
+                  class="plain-btn"
+                  :disabled="deletingData"
+                  @click="deleteDataConfirm = null"
+                >
+                  {{ t('取消', 'Cancel') }}
+                </button>
+                <button
+                  type="button"
+                  class="danger-btn"
+                  :disabled="deletingData"
+                  @click="confirmDeleteData"
+                >
+                  {{
+                    deletingData
+                      ? t('删除中…', 'Deleting…')
+                      : t('确认删除', 'Delete')
+                  }}
+                </button>
+              </div>
+            </template>
+          </div>
+        </div>
+      </Teleport>
     </aside>
   </Transition>
 </template>
@@ -3228,5 +3523,130 @@ async function confirmClearHabitStats() {
 .settings-action.danger:hover:not(:disabled) {
   background: rgb(196 106 106 / 12%);
   color: #c46a6a;
+}
+
+/* 删除数据弹窗：两步确认，覆盖整个窗口 */
+.data-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(12, 12, 20, 0.24);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  animation: overlay-fade-in 0.16s ease both;
+}
+
+.data-dialog-card {
+  width: 100%;
+  max-width: 290px;
+  padding: 14px;
+  border: 1px solid var(--divider);
+  border-radius: 12px;
+  background: var(--panel-bg);
+  box-shadow: var(--shadow);
+  animation: dialog-pop-in 0.18s ease both;
+}
+
+.data-dialog-title {
+  margin: 0 0 6px;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.data-dialog-hint {
+  margin: 0 0 10px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.data-dialog-warning {
+  margin: 0 0 12px;
+  color: #c46a6a;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.data-dialog-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.data-option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--divider);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.data-option strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.data-option span {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.data-option:hover {
+  background: var(--surface-hover);
+}
+
+.data-option.danger strong {
+  color: #c46a6a;
+}
+
+.data-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.plain-btn,
+.danger-btn {
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.plain-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.plain-btn:disabled,
+.danger-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.danger-btn {
+  border-color: transparent;
+  background: #b95555;
+  color: #fff;
+}
+
+.danger-btn:hover:not(:disabled) {
+  background: #a64848;
 }
 </style>

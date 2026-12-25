@@ -44,6 +44,22 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// 递归复制目录，供数据目录迁移时搬运便签图片
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let target = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_all(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn get_storage_info(app: AppHandle, state: State<AppState>) -> StorageInfo {
     let current = state.storage.root.clone();
@@ -52,6 +68,84 @@ pub fn get_storage_info(app: AppHandle, state: State<AppState>) -> StorageInfo {
         current_path: current.to_string_lossy().into_owned(),
         default_path: default.to_string_lossy().into_owned(),
         is_custom: !same_path(&current, &default),
+    }
+}
+
+/// 清空 images 目录内的全部文件，保留目录本身以维持资源协议访问范围
+fn clear_images(dir: &Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let entries = fs::read_dir(dir).map_err(|err| {
+        log::error!("读取图片目录 {} 失败：{err}", dir.display());
+        tr("删除图片失败", "Failed to delete images")
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|err| {
+            log::error!("读取图片目录项失败：{err}");
+            tr("删除图片失败", "Failed to delete images")
+        })?;
+        let path = entry.path();
+        let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+        let result = if is_dir {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        result.map_err(|err| {
+            log::error!("删除图片 {} 失败：{err}", path.display());
+            tr("删除图片失败", "Failed to delete images")
+        })?;
+    }
+    Ok(())
+}
+
+/// 关闭当前数据库连接并删除数据库文件；下次启动会重新建库并写入默认设置
+fn clear_database(state: &State<AppState>) -> Result<(), String> {
+    {
+        let mut guard = state
+            .db
+            .lock()
+            .map_err(|_| tr("数据库连接锁不可用", "Database is busy"))?;
+        let placeholder = rusqlite::Connection::open_in_memory().map_err(|err| {
+            log::error!("准备删除数据库失败：{err}");
+            tr("删除数据库失败", "Failed to delete the database")
+        })?;
+        // 替换后旧连接被 drop，释放 Windows 文件句柄
+        let old = std::mem::replace(&mut *guard, placeholder);
+        drop(old);
+    }
+
+    let db = &state.storage.db;
+    for path in [
+        db.clone(),
+        with_suffix(db, "-wal"),
+        with_suffix(db, "-shm"),
+        with_suffix(db, "-journal"),
+    ] {
+        match fs::remove_file(&path) {
+            Ok(()) => log::info!("已删除数据库文件：{}", path.display()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                log::error!("删除数据库文件 {} 失败：{err}", path.display());
+                return Err(tr("删除数据库失败", "Failed to delete the database"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 删除应用数据：scope 为 database / images / all；删除数据库后由前端触发重启
+#[tauri::command]
+pub fn delete_app_data(scope: String, state: State<AppState>) -> Result<(), String> {
+    match scope.as_str() {
+        "database" => clear_database(&state),
+        "images" => clear_images(&state.storage.images),
+        "all" => {
+            clear_images(&state.storage.images)?;
+            clear_database(&state)
+        }
+        _ => Err(tr("删除范围无效", "Invalid delete scope")),
     }
 }
 
@@ -107,7 +201,8 @@ pub fn migrate_storage(
     })?;
 
     let target_db = target_root.join("craftingtable.db");
-    if target_db.exists() {
+    let target_images = target_root.join("images");
+    if target_db.exists() || target_images.exists() {
         return Err(tr(
             "目标目录已存在 CraftingTable 数据，请选择空目录",
             "The target folder already contains CraftingTable data. Choose an empty folder.",
@@ -151,19 +246,40 @@ pub fn migrate_storage(
         });
     }
 
+    // 便签图片随数据库一并迁移，旧目录留给下次启动清理
+    let old_images = state.storage.images.clone();
+    let copied_images = old_images.is_dir();
+    if copied_images {
+        if let Err(err) = copy_dir_all(&old_images, &target_images) {
+            let _ = fs::remove_file(&target_db);
+            let _ = fs::remove_dir_all(&target_images);
+            return Err(if is_english() {
+                format!("Failed to copy note images: {err}")
+            } else {
+                format!("复制便签图片到新目录失败：{err}")
+            });
+        }
+    }
+
     if let Err(err) = state::write_custom_root(&app, &target_root) {
         let _ = fs::remove_file(&target_db);
+        if copied_images {
+            let _ = fs::remove_dir_all(&target_images);
+        }
         return Err(err);
     }
 
-    // 旧数据库当前仍被占用，登记到下次启动时删除
+    // 旧数据库与图片目录当前仍可能被占用，登记到下次启动时删除
     if delete_old {
         let old_db = state.storage.db.clone();
-        let old_files = [
+        let mut old_files = vec![
             old_db.clone(),
             with_suffix(&old_db, "-wal"),
             with_suffix(&old_db, "-shm"),
         ];
+        if copied_images {
+            old_files.push(old_images);
+        }
         if let Err(err) = state::write_cleanup_files(&app, &old_files) {
             log::warn!("登记旧数据清理任务失败：{err}");
         }

@@ -275,6 +275,16 @@ export interface StorageInfo {
   isCustom: boolean
 }
 
+/// 保存到数据目录 images 子目录的便签图片
+export interface SavedImage {
+  /// Markdown 中引用的相对路径，如 images/img-xxx.png
+  relativePath: string
+  fileName: string
+}
+
+/// 删除数据范围：仅数据库 / 仅图片 / 全部
+export type DeleteDataScope = 'database' | 'images' | 'all'
+
 /// 近 30 天本地习惯摘要（Rust 侧 serde camelCase）
 export interface HabitSummary {
   eventCount: number

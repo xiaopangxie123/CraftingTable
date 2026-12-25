@@ -4,6 +4,7 @@ pub mod clipboard;
 pub mod dragdrop;
 pub mod files;
 pub mod habit;
+pub mod images;
 pub mod macros;
 pub mod notes;
 pub mod ocr;

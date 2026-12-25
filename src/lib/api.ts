@@ -5,6 +5,7 @@ import type {
   AiNoteSuggestion,
   AiTagApplyItem,
   ClipItem,
+  DeleteDataScope,
   FileSourceState,
   HabitSummary,
   Macro,
@@ -14,6 +15,7 @@ import type {
   QuickAction,
   QuickActionType,
   ReceiveInfo,
+  SavedImage,
   Settings,
   ShareInfo,
   StorageInfo,
@@ -262,6 +264,21 @@ export function ocrImage(path: string): Promise<string> {
   return invokeCommand<string>('ocr_image', { path })
 }
 
+/// 云端 OCR：识别系统剪贴板里的图片文字
+export function ocrClipboardImage(): Promise<string> {
+  return invokeCommand<string>('ocr_clipboard_image')
+}
+
+/// 保存剪贴板 / 粘贴事件中的图片到数据目录，返回 Markdown 相对路径
+export function saveImageData(data: string): Promise<SavedImage> {
+  return invokeCommand<SavedImage>('save_image_data', { data })
+}
+
+/// 读取系统剪贴板图片并保存到数据目录，供编辑器右键粘贴使用
+export function saveClipboardImage(): Promise<SavedImage> {
+  return invokeCommand<SavedImage>('save_clipboard_image')
+}
+
 /// 一键续写：基于现有正文补充描述，返回需要追加的新内容
 export function aiContinueNote(content: string): Promise<string> {
   return invokeCommand<string>('ai_continue_note', { content })
@@ -471,4 +488,9 @@ export function migrateStorage(
 
 export function restartApp(): Promise<void> {
   return invokeCommand<void>('restart_app')
+}
+
+/// 删除应用数据：仅数据库 / 仅图片 / 全部；删除数据库后由调用方重启应用
+export function deleteAppData(scope: DeleteDataScope): Promise<void> {
+  return invokeCommand<void>('delete_app_data', { scope })
 }

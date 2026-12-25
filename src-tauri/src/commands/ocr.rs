@@ -146,6 +146,28 @@ pub async fn ocr_image(path: String, state: State<'_, AppState>) -> Result<Strin
     })?;
 
     let data_url = format!("data:{mime};base64,{}", STANDARD.encode(&bytes));
+    recognize(config, data_url).await
+}
+
+/// 识别系统剪贴板里的图片文字；仅在用户显式触发时调用
+#[tauri::command]
+pub async fn ocr_clipboard_image(state: State<'_, AppState>) -> Result<String, String> {
+    let config = load_config(&state)?;
+    let data_url = clipboard_image_data_url()?;
+    recognize(config, data_url).await
+}
+
+/// 读取剪贴板图片并编码为 PNG data URL；没有图片时返回可读错误
+fn clipboard_image_data_url() -> Result<String, String> {
+    let png = crate::commands::images::clipboard_image_png()?;
+    if png.len() as u64 > MAX_IMAGE_BYTES {
+        return Err("图片不能超过 10 MB".to_string());
+    }
+    Ok(format!("data:image/png;base64,{}", STANDARD.encode(&png)))
+}
+
+/// 把 data URL 发送到视觉端点并解析识别结果
+async fn recognize(config: OcrConfig, data_url: String) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .build()

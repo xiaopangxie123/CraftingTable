@@ -13,6 +13,7 @@ import { open, save as saveFileDialog } from '@tauri-apps/plugin-dialog'
 import { sendNotification } from '@tauri-apps/plugin-notification'
 import { listen } from '@tauri-apps/api/event'
 import type { UnlistenFn } from '@tauri-apps/api/event'
+import { convertFileSrc } from '@tauri-apps/api/core'
 import {
   aiApplyMerge,
   aiApplyCategories,
@@ -22,12 +23,19 @@ import {
   aiSuggestNotes,
   aiSuggestTtl,
   exportNoteMarkdown,
+  getStorageInfo,
   listNotes,
   listTempNotes,
+  ocrClipboardImage,
   ocrImage,
   pushClipboardText,
+  saveClipboardImage,
+  saveImageData,
 } from '../../lib/api'
-import { registerContextActions } from '../../lib/contextActions'
+import {
+  registerContextActions,
+  registerPasteHandler,
+} from '../../lib/contextActions'
 import { extractTaskLines, renderMarkdown, toggleTaskAt } from '../../lib/markdown'
 import type {
   AiCategorySuggestion,
@@ -84,6 +92,10 @@ let ttlClockTimer = -1
 const unlistenNoteEvents: UnlistenFn[] = []
 /// 图片 OCR 进行中状态，避免重复触发
 const ocrLoading = ref(false)
+/// 正在保存剪贴板图片，防止重复插入
+const insertingImage = ref(false)
+/// 数据目录根路径，用于把 Markdown 中的 images/ 相对路径解析为可访问地址
+const storageRoot = ref('')
 /// 多选升华：勾选的临时便签 id
 const checkedTempIds = ref<number[]>([])
 /// 多选删除：勾选的永久便签 id
@@ -248,7 +260,36 @@ const kindLabel = computed(() =>
       ? t('永久', 'Permanent')
       : '',
 )
-const previewHtml = computed(() => renderMarkdown(content.value))
+/// 把渲染结果中指向 images/ 的相对图片地址改写为资源协议地址
+function resolveMarkdownImages(html: string): string {
+  const base = storageRoot.value.replace(/[\\/]+$/, '')
+  if (!base) {
+    return html
+  }
+  const separator = base.includes('\\') ? '\\' : '/'
+  const template = document.createElement('template')
+  template.innerHTML = html
+  template.content.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
+    const source = img.getAttribute('src') ?? ''
+    if (!source.startsWith('images/')) {
+      return
+    }
+    const name = source.slice('images/'.length)
+    // 只解析 images 目录下的单层文件名，避免越出数据目录
+    if (!name || name.includes('/') || name.includes('\\') || name.includes('..')) {
+      return
+    }
+    img.setAttribute(
+      'src',
+      convertFileSrc(`${base}${separator}images${separator}${name}`),
+    )
+  })
+  return template.innerHTML
+}
+
+const previewHtml = computed(() =>
+  resolveMarkdownImages(renderMarkdown(content.value)),
+)
 const hasSelection = computed(() => selectedNote.value !== null)
 
 const SAVE_DELAY = 500
@@ -269,6 +310,8 @@ function showError(action: string, error: unknown) {
 
 /// 两个便签列表容器，用于置顶时计算行位置做 FLIP 动画
 const tempListEl = ref<HTMLElement | null>(null)
+/// 左侧便签列表区域，用于判断 Ctrl+V 是否发生在列表内
+const listPanelsEl = ref<HTMLElement | null>(null)
 const permListEl = ref<HTMLElement | null>(null)
 
 /// 置顶 / 取消置顶后的 FLIP 动画：被操作的行滑到新位置，其余行平滑让位
@@ -635,6 +678,211 @@ async function recognizeImageToNote() {
     showError(t('图片文字识别失败', 'Failed to recognize image text'), error)
   } finally {
     ocrLoading.value = false
+  }
+}
+
+/// 列表区域 Ctrl+V：识别剪贴板图片中的文字并新建临时便签
+async function recognizeClipboardImageToNote() {
+  if (ocrLoading.value) {
+    return
+  }
+  if (!settingsStore.settings.ocrEnabled) {
+    showError(
+      t('图片文字识别', 'Image text recognition'),
+      new Error(t('请先在设置中启用 OCR', 'Enable OCR in Settings first')),
+    )
+    return
+  }
+
+  ocrLoading.value = true
+  try {
+    await flushSave()
+    const text = (await ocrClipboardImage()).trim()
+    if (!text) {
+      showError(
+        t('图片文字识别', 'Image text recognition'),
+        new Error(t('未识别到文字', 'No text recognized')),
+      )
+      return
+    }
+    const note = await store.createTemp()
+    loadEditor(await store.updateTemp(note.id, text), 'temp')
+  } catch (error) {
+    showError(t('图片文字识别失败', 'Failed to recognize image text'), error)
+  } finally {
+    ocrLoading.value = false
+  }
+}
+
+/// 当前焦点是否在文本输入控件内；复选框等按钮类控件不算
+function isTextEntryFocused(): boolean {
+  const element = document.activeElement
+  if (element instanceof HTMLTextAreaElement) {
+    return true
+  }
+  if (element instanceof HTMLInputElement) {
+    return ![
+      'checkbox',
+      'radio',
+      'button',
+      'submit',
+      'reset',
+      'range',
+      'color',
+    ].includes(element.type)
+  }
+  return element instanceof HTMLElement && element.isContentEditable
+}
+
+/// 焦点在便签列表区域时按 Ctrl+V：读取剪贴板图片并 OCR
+function onNotesKeydown(event: KeyboardEvent) {
+  // 其他监听器已处理或按住不放的重复按键直接忽略，避免重复识别
+  if (event.defaultPrevented || event.repeat) {
+    return
+  }
+  if (uiStore.activeTab !== 'notes' || uiStore.settingsOpen) {
+    return
+  }
+  if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) {
+    return
+  }
+  if (event.key.toLowerCase() !== 'v' || isTextEntryFocused()) {
+    return
+  }
+  const active = document.activeElement
+  const inList =
+    active === document.body ||
+    (active instanceof Node && listPanelsEl.value?.contains(active))
+  if (!inList) {
+    return
+  }
+  event.preventDefault()
+  void recognizeClipboardImageToNote()
+}
+
+/// 挂在 window 上的监听器引用，保证热更新或重建时只保留最新一个监听
+const NOTES_KEYDOWN_HANDLER = '__craftingTableNotesKeydown'
+
+function mountNotesKeydown() {
+  const holder = window as unknown as Record<string, unknown>
+  const previous = holder[NOTES_KEYDOWN_HANDLER]
+  if (typeof previous === 'function') {
+    window.removeEventListener('keydown', previous as EventListener)
+  }
+  holder[NOTES_KEYDOWN_HANDLER] = onNotesKeydown
+  window.addEventListener('keydown', onNotesKeydown)
+}
+
+function unmountNotesKeydown() {
+  window.removeEventListener('keydown', onNotesKeydown)
+  const holder = window as unknown as Record<string, unknown>
+  if (holder[NOTES_KEYDOWN_HANDLER] === onNotesKeydown) {
+    delete holder[NOTES_KEYDOWN_HANDLER]
+  }
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () =>
+      reject(new Error(t('读取图片失败', 'Failed to read the image')))
+    reader.readAsDataURL(file)
+  })
+}
+
+/// 在正文光标处插入 Markdown 片段，插入后恢复光标并保存
+function insertMarkdownAtCursor(snippet: string) {
+  const element = textareaEl.value
+  const start = element?.selectionStart ?? content.value.length
+  const end = element?.selectionEnd ?? start
+  const before = content.value.slice(0, start)
+  const after = content.value.slice(end)
+  // 图片语法独占一行，避免与相邻文字粘连
+  const prefix = before && !before.endsWith('\n') ? '\n' : ''
+  const suffix = after && !after.startsWith('\n') ? '\n' : ''
+  const inserted = `${prefix}${snippet}${suffix}`
+  content.value = `${before}${inserted}${after}`
+  scheduleSave()
+  void nextTick(() => {
+    const target = textareaEl.value
+    if (!target) {
+      return
+    }
+    const cursor = start + inserted.length
+    target.focus()
+    target.setSelectionRange(cursor, cursor)
+  })
+}
+
+/// 编辑器 Ctrl+V：剪贴板里是图片时保存到数据目录并插入 Markdown 图片语法
+async function handleEditorPaste(event: ClipboardEvent) {
+  const items = event.clipboardData?.items
+  if (!items) {
+    return
+  }
+  // 剪贴板同时带文本时按普通文本粘贴处理，只有纯图片才插入图片
+  if ((event.clipboardData?.getData('text/plain') ?? '').length > 0) {
+    return
+  }
+  const imageItem = Array.from(items).find(
+    (item) => item.kind === 'file' && item.type.startsWith('image/'),
+  )
+  if (!imageItem) {
+    return
+  }
+  const file = imageItem.getAsFile()
+  if (!file) {
+    return
+  }
+  event.preventDefault()
+  if (insertingImage.value) {
+    return
+  }
+
+  insertingImage.value = true
+  try {
+    const dataUrl = await readFileAsDataUrl(file)
+    const saved = await saveImageData(dataUrl)
+    insertMarkdownAtCursor(`![image](${saved.relativePath})`)
+  } catch (error) {
+    showError(t('插入图片失败', 'Failed to insert image'), error)
+  } finally {
+    insertingImage.value = false
+  }
+}
+
+/// 读取系统剪贴板图片并保存到数据目录，在光标处插入 Markdown 图片语法
+async function insertClipboardImageAtCursor() {
+  if (insertingImage.value) {
+    return
+  }
+  insertingImage.value = true
+  try {
+    const saved = await saveClipboardImage()
+    insertMarkdownAtCursor(`![image](${saved.relativePath})`)
+  } catch (error) {
+    showError(t('插入图片失败', 'Failed to insert image'), error)
+  } finally {
+    insertingImage.value = false
+  }
+}
+
+/// 右键「粘贴」：剪贴板没有文本时把图片保存并插入便签正文
+const disposePasteHandler = registerPasteHandler(async (field) => {
+  if (!isNoteEditor(field) || textareaEl.value !== field) {
+    return false
+  }
+  await insertClipboardImageAtCursor()
+  return true
+})
+
+/// 读取当前数据目录，供预览区解析 images/ 相对路径
+async function loadStorageRoot() {
+  try {
+    storageRoot.value = (await getStorageInfo()).currentPath
+  } catch (error) {
+    console.warn('[notes] 读取数据目录失败', error)
   }
 }
 
@@ -1454,6 +1702,8 @@ onMounted(async () => {
   ttlClockTimer = window.setInterval(() => {
     nowTick.value = Date.now()
   }, 1_000)
+  void loadStorageRoot()
+  mountNotesKeydown()
   await loadNotes()
   applyPendingFocus()
 
@@ -1499,8 +1749,10 @@ onDeactivated(() => {
 onUnmounted(() => {
   void flushSave()
   detachPreviewListeners()
+  unmountNotesKeydown()
   store.setPromotableIds([])
   disposeContextActions()
+  disposePasteHandler()
   if (clipboardPushedTimer !== -1) {
     window.clearTimeout(clipboardPushedTimer)
     clipboardPushedTimer = -1
@@ -1519,7 +1771,10 @@ onUnmounted(() => {
 
 <template>
   <section class="notes-view">
-    <div class="list-panels">
+    <div
+      ref="listPanelsEl"
+      class="list-panels"
+    >
       <aside class="note-panel temp-panel">
         <header class="panel-header">
           <span class="panel-title">
@@ -2145,6 +2400,7 @@ onUnmounted(() => {
         :placeholder="t('记点什么...', 'Jot something down...')"
         spellcheck="false"
         @input="onInput"
+        @paste="handleEditorPaste"
       />
       <div
         v-else
