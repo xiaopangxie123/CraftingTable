@@ -1021,6 +1021,30 @@ pub fn update_sentinel_geometry(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// 当前触发区在屏幕上的物理像素矩形：x, y, width, height
+fn edge_hint_physical_rect(app: &AppHandle) -> Option<(i32, i32, i32, i32)> {
+    let monitor = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| {
+            app.get_webview_window(MAIN_LABEL)
+                .and_then(|window| window.current_monitor().ok().flatten())
+        })?;
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let state = app.state::<AppState>();
+    let sense_width = state.edge_sense_width.load(Ordering::SeqCst);
+    let offset = state.edge_zone_offset_percent.load(Ordering::SeqCst);
+    let ui_scale = state.ui_scale_percent.load(Ordering::SeqCst) as f64 / 100.0;
+    let (top, bottom) =
+        edge_zone_vertical(area.position.y, area.size.height, scale, offset, ui_scale);
+    let width = (sense_width as f64 * scale).round().max(1.0) as i32;
+    let right = area.position.x + area.size.width as i32;
+    let height = (bottom - top).max(1);
+    Some((right - width, top, width, height))
+}
+
 /// 拖拽时显示/隐藏右侧触发区的虚线提示窗口
 pub fn set_edge_hint_visible(app: &AppHandle, visible: bool) {
     let Some(hint) = app.get_webview_window(EDGE_HINT_LABEL) else {
@@ -1029,13 +1053,55 @@ pub fn set_edge_hint_visible(app: &AppHandle, visible: bool) {
     let result = if visible {
         // 显示前同步一次主题色，避免提示窗口沿用启动时的旧颜色
         set_edge_hint_accent(app, &current_accent_color(app));
-        show_no_activate(&hint)
+        let rect = edge_hint_physical_rect(app);
+        show_edge_hint_at(&hint, rect)
     } else {
         hide_window_now(&hint)
     };
     if let Err(err) = result {
         log::warn!("切换边缘触发提示显示状态失败：{err}");
     }
+}
+
+/// 显示提示窗口时用 Win32 同步设置精确矩形，避免窗口被系统或缩放恢复成过大的尺寸
+#[cfg(windows)]
+fn show_edge_hint_at(
+    hint: &WebviewWindow,
+    rect: Option<(i32, i32, i32, i32)>,
+) -> tauri::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    };
+
+    let hwnd = hint.hwnd()?;
+    let (x, y, width, height) = match rect {
+        Some(rect) => rect,
+        None => {
+            return show_no_activate(hint);
+        }
+    };
+    // SAFETY: hwnd 由 Tauri 窗口提供，调用期间窗口保持存活；
+    // SetWindowPos 一次性设置位置、尺寸与显示状态，不转移所有权。
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn show_edge_hint_at(
+    hint: &WebviewWindow,
+    _rect: Option<(i32, i32, i32, i32)>,
+) -> tauri::Result<()> {
+    hint.show()
 }
 
 /// 提示窗口通过 Win32 显示，隐藏也走 Win32，避免 Tauri 内部可见状态不同步
@@ -1264,6 +1330,12 @@ pub fn register_shortcut_from_settings(app: &AppHandle) {
 #[tauri::command]
 pub fn toggle_main_window(app: AppHandle) -> Result<(), String> {
     toggle_main_window_impl(&app)
+}
+
+/// 主动显示主窗口并停靠右侧（不抢占焦点）；首次启动欢迎提示时调用
+#[tauri::command]
+pub fn show_main_window(app: AppHandle) {
+    reveal_main(&app);
 }
 
 #[tauri::command]

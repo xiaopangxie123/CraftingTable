@@ -83,6 +83,8 @@ pub fn run() {
                 Ok(storage) => storage,
                 Err(err) => return Err(startup_failed(app.handle(), &err)),
             };
+            // 数据库文件尚不存在即视为首次启动，供前端弹出欢迎提示
+            let first_launch = !storage.db.exists();
             // 上次迁移若选择删除旧数据，此时旧数据库已关闭，可以安全清理
             state::process_cleanup(app.handle(), &storage.db);
             let conn = match db::open(&storage.db) {
@@ -98,6 +100,7 @@ pub fn run() {
                 drag_active: std::sync::atomic::AtomicBool::new(false),
                 preview_open: std::sync::atomic::AtomicBool::new(false),
                 undo: std::sync::Mutex::new(Vec::new()),
+                note_undo: std::sync::Mutex::new(Vec::new()),
                 pending_cuts: std::sync::Mutex::new(std::collections::HashMap::new()),
                 last_foreground: std::sync::atomic::AtomicIsize::new(0),
                 temp_notes: std::sync::Mutex::new(Vec::new()),
@@ -106,8 +109,16 @@ pub fn run() {
                 edge_trigger_delay_ms: std::sync::atomic::AtomicI64::new(150),
                 edge_zone_offset_percent: std::sync::atomic::AtomicI64::new(0),
                 ui_scale_percent: std::sync::atomic::AtomicI64::new(100),
+                first_launch: std::sync::atomic::AtomicBool::new(first_launch),
             };
             log::info!("数据目录：{}", app_state.storage.root.display());
+            // 允许预览区通过资源协议读取数据目录 images 下的便签图片
+            if let Err(err) = app
+                .asset_protocol_scope()
+                .allow_directory(&app_state.storage.images, true)
+            {
+                log::warn!("允许访问便签图片目录失败：{err}");
+            }
             if let Err(err) = commands::autostart::sync_auto_start(&app_state) {
                 log::warn!("同步开机自启设置失败：{err}");
             }
@@ -222,6 +233,7 @@ pub fn run() {
             commands::notes::update_temp_note,
             commands::notes::delete_temp_note,
             commands::notes::delete_temp_notes,
+            commands::notes::undo_note_delete,
             commands::notes::set_temp_note_ttl,
             commands::notes::promote_temp_notes,
             commands::notes::export_note_markdown,
@@ -235,6 +247,9 @@ pub fn run() {
             commands::ai::ai_polish_note,
             commands::ai::ai_suggest_ttl,
             commands::ocr::ocr_image,
+            commands::ocr::ocr_clipboard_image,
+            commands::images::save_image_data,
+            commands::images::save_clipboard_image,
             commands::autostart::set_auto_start,
             commands::settings::get_settings,
             commands::settings::save_setting,
@@ -266,11 +281,15 @@ pub fn run() {
             commands::habit::get_habit_summary,
             commands::habit::clear_habit_stats,
             commands::window::toggle_main_window,
+            commands::window::show_main_window,
             commands::window::hide_main_window,
             commands::window::pin_main_window,
             commands::window::update_shortcut,
             commands::window::tray_menu_action,
+            commands::welcome::take_first_launch,
+            commands::welcome::open_readme,
             commands::storage::get_storage_info,
+            commands::storage::delete_app_data,
             commands::storage::migrate_storage,
             commands::storage::restart_app,
             commands::update::check_update,

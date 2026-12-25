@@ -1002,7 +1002,7 @@ pub fn ai_apply_merge(
                 content,
                 tags,
                 category,
-                ttl_hours: None,
+                ttl_seconds: None,
                 expires_at: None,
                 pinned: false,
                 created_at: now,

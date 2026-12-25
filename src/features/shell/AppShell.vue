@@ -19,6 +19,7 @@ import FilesView from '../files/FilesView.vue'
 import ClipboardView from '../clipboard/ClipboardView.vue'
 import ActionsView from '../actions/ActionsView.vue'
 import SettingsPanel from '../settings/SettingsPanel.vue'
+import WelcomeDialog from '../welcome/WelcomeDialog.vue'
 import TextContextMenu from '../../components/TextContextMenu.vue'
 
 const uiStore = useUiStore()
@@ -409,5 +410,6 @@ onUnmounted(() => {
     </footer>
 
     <TextContextMenu />
+    <WelcomeDialog />
   </section>
 </template>

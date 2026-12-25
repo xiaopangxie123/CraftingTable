@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
-use crate::models::TempNote;
+use crate::models::{Note, TempNote};
 
 /// 数据目录配置文件；始终放在默认应用数据目录，避免跟随数据库移动后丢失
 const STORAGE_CONFIG_FILE: &str = "storage.json";
@@ -32,6 +32,8 @@ pub struct StoragePaths {
     pub files: PathBuf,
     pub trash: PathBuf,
     pub logs: PathBuf,
+    /// 便签正文插入的图片，随数据目录一并迁移
+    pub images: PathBuf,
     pub db: PathBuf,
 }
 
@@ -65,6 +67,15 @@ pub struct UndoAction {
     pub entries: Vec<FileEntrySnapshot>,
 }
 
+/// 一次可撤销的便签删除操作，保存被删便签的完整快照
+#[derive(Debug, Clone)]
+pub enum NoteUndoAction {
+    /// 被删除的永久便签，按原顺序写回数据库
+    Permanent(Vec<Note>),
+    /// 被删除的临时便签，按原顺序放回内存
+    Temp(Vec<TempNote>),
+}
+
 /// 已准备但尚未结束的剪切拖拽（备份用于拖放成功后撤销）
 #[derive(Debug, Clone)]
 pub struct PendingCut {
@@ -82,6 +93,8 @@ pub struct AppState {
     pub preview_open: AtomicBool,
     /// 撤销栈，栈顶是最近一次操作
     pub undo: Mutex<Vec<UndoAction>>,
+    /// 便签删除撤销栈，栈顶是最近一次删除操作
+    pub note_undo: Mutex<Vec<NoteUndoAction>>,
     /// 已 prepare_cut、等待 finish_cut 的条目
     pub pending_cuts: Mutex<HashMap<i64, PendingCut>>,
     /// 最近一个非本应用的前台窗口 HWND，自动粘贴时用于恢复焦点
@@ -98,6 +111,8 @@ pub struct AppState {
     pub edge_zone_offset_percent: AtomicI64,
     /// 主窗口与触发区缩放百分比，由设置 ui_scale_percent 同步
     pub ui_scale_percent: AtomicI64,
+    /// 本次启动是否为首次启动（启动时数据库文件尚不存在），由欢迎弹窗读取并消费
+    pub first_launch: AtomicBool,
 }
 
 /// 默认数据目录；获取系统目录失败时退回到当前工作目录
@@ -225,6 +240,17 @@ pub fn process_cleanup(app: &tauri::AppHandle, active_db: &Path) {
             log::warn!("跳过删除当前数据库：{}", candidate.display());
             continue;
         }
+        // 迁移后的旧图片目录按目录整体删除
+        if candidate.is_dir() {
+            match fs::remove_dir_all(&candidate) {
+                Ok(()) => log::info!("已删除旧数据目录：{}", candidate.display()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    log::warn!("删除旧数据目录 {} 失败：{err}", candidate.display())
+                }
+            }
+            continue;
+        }
         match fs::remove_file(&candidate) {
             Ok(()) => log::info!("已删除旧数据文件：{}", candidate.display()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -239,13 +265,20 @@ fn build_storage(root: PathBuf) -> StoragePaths {
         files: root.join("files"),
         trash: root.join("trash"),
         logs: root.join("logs"),
+        images: root.join("images"),
         db: root.join("craftingtable.db"),
         root,
     }
 }
 
 fn ensure_dirs(storage: &StoragePaths) -> Result<(), String> {
-    for dir in [&storage.root, &storage.files, &storage.trash, &storage.logs] {
+    for dir in [
+        &storage.root,
+        &storage.files,
+        &storage.trash,
+        &storage.logs,
+        &storage.images,
+    ] {
         fs::create_dir_all(dir)
             .map_err(|err| format!("创建目录 {} 失败：{err}", dir.display()))?;
     }

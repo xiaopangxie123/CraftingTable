@@ -5,15 +5,18 @@ import type {
   AiNoteSuggestion,
   AiTagApplyItem,
   ClipItem,
+  DeleteDataScope,
   FileSourceState,
   HabitSummary,
   Macro,
   MacroAction,
   Note,
   NoteKind,
+  NoteUndoResult,
   QuickAction,
   QuickActionType,
   ReceiveInfo,
+  SavedImage,
   Settings,
   ShareInfo,
   StorageInfo,
@@ -36,6 +39,21 @@ export function hideMainWindow(): Promise<void> {
 
 export function toggleMainWindow(): Promise<void> {
   return invokeCommand<void>('toggle_main_window')
+}
+
+/// 主动显示主窗口（停靠右侧、不抢占焦点），首次启动欢迎提示用
+export function showMainWindow(): Promise<void> {
+  return invokeCommand<void>('show_main_window')
+}
+
+/// 读取并消费首次启动标记；仅首次启动返回 true
+export function takeFirstLaunch(): Promise<boolean> {
+  return invokeCommand<boolean>('take_first_launch')
+}
+
+/// 用系统浏览器打开 GitHub 上的 README
+export function openReadme(): Promise<void> {
+  return invokeCommand<void>('open_readme')
 }
 
 export function updateShortcut(newShortcut: string): Promise<void> {
@@ -134,6 +152,11 @@ export function deleteTempNote(id: number): Promise<void> {
 /// 批量删除临时便签，返回实际删除条数
 export function deleteTempNotes(ids: number[]): Promise<number> {
   return invokeCommand<number>('delete_temp_notes', { ids })
+}
+
+/// 撤销最近一次便签删除；没有可撤销操作时返回 null
+export function undoNoteDelete(): Promise<NoteUndoResult | null> {
+  return invokeCommand<NoteUndoResult | null>('undo_note_delete')
 }
 
 export function promoteTempNotes(ids: number[]): Promise<number[]> {
@@ -245,6 +268,21 @@ export function aiApplyMerge(
 /// 云端 OCR：识别本地图片中的文字，仅在用户显式触发时联网
 export function ocrImage(path: string): Promise<string> {
   return invokeCommand<string>('ocr_image', { path })
+}
+
+/// 云端 OCR：识别系统剪贴板里的图片文字
+export function ocrClipboardImage(): Promise<string> {
+  return invokeCommand<string>('ocr_clipboard_image')
+}
+
+/// 保存剪贴板 / 粘贴事件中的图片到数据目录，返回 Markdown 相对路径
+export function saveImageData(data: string): Promise<SavedImage> {
+  return invokeCommand<SavedImage>('save_image_data', { data })
+}
+
+/// 读取系统剪贴板图片并保存到数据目录，供编辑器右键粘贴使用
+export function saveClipboardImage(): Promise<SavedImage> {
+  return invokeCommand<SavedImage>('save_clipboard_image')
 }
 
 /// 一键续写：基于现有正文补充描述，返回需要追加的新内容
@@ -401,12 +439,12 @@ export function pushClipboardText(text: string): Promise<void> {
   return invokeCommand<void>('push_clipboard_text', { text })
 }
 
-/// 设置临时便签停留时间；hours 为 null 表示不限
+/// 设置临时便签停留时间；seconds 为 null 表示不限
 export function setTempNoteTtl(
   id: number,
-  hours: number | null,
+  seconds: number | null,
 ): Promise<TempNote> {
-  return invokeCommand<TempNote>('set_temp_note_ttl', { id, hours })
+  return invokeCommand<TempNote>('set_temp_note_ttl', { id, seconds })
 }
 
 /// 给模型参考的本地当前时间（如 2026-12-11 20:15）
@@ -456,4 +494,9 @@ export function migrateStorage(
 
 export function restartApp(): Promise<void> {
   return invokeCommand<void>('restart_app')
+}
+
+/// 删除应用数据：仅数据库 / 仅图片 / 全部；删除数据库后由调用方重启应用
+export function deleteAppData(scope: DeleteDataScope): Promise<void> {
+  return invokeCommand<void>('delete_app_data', { scope })
 }

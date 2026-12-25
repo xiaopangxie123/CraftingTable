@@ -738,11 +738,12 @@ dependencies = [
 
 [[package]]
 name = "craftingtable"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "arboard",
  "axum",
  "base64 0.22.1",
+ "image",
  "libloading 0.8.9",
  "log",
  "rand 0.8.8",

@@ -4,11 +4,12 @@ use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::habit::record_habit_event;
 use crate::models::{Note, TempNote};
-use crate::state::AppState;
+use crate::state::{AppState, NoteUndoAction};
 
 pub(crate) const NOTE_COLUMNS: &str =
     "id, title, content, tags, category, created_at, updated_at, pinned";
@@ -223,6 +224,21 @@ pub fn save_note(
     })
 }
 
+/// 便签删除撤销栈上限
+const MAX_NOTE_UNDO: usize = 20;
+
+/// 记录一次可撤销的便签删除快照
+fn push_note_undo(state: &AppState, action: NoteUndoAction) {
+    let Ok(mut undo) = state.note_undo.lock() else {
+        log::warn!("记录便签撤销快照失败：撤销栈锁不可用");
+        return;
+    };
+    undo.push(action);
+    while undo.len() > MAX_NOTE_UNDO {
+        undo.remove(0);
+    }
+}
+
 /// 删除指定永久便签，记录不存在时返回中文错误
 #[tauri::command]
 pub fn delete_note(id: i64, state: tauri::State<AppState>) -> Result<(), String> {
@@ -231,18 +247,19 @@ pub fn delete_note(id: i64, state: tauri::State<AppState>) -> Result<(), String>
         .lock()
         .map_err(|_| "数据库连接锁不可用".to_string())?;
 
-    let affected = conn
-        .execute("DELETE FROM notes WHERE id = ?1", [id])
+    let Some(note) = fetch_note(&conn, id)? else {
+        log::warn!("删除便签失败：便签 {id} 不存在");
+        return Err(format!("便签不存在（id: {id}）"));
+    };
+
+    conn.execute("DELETE FROM notes WHERE id = ?1", [id])
         .map_err(|err| {
             log::error!("删除便签 {id} 失败：{err}");
             format!("删除便签失败：{err}")
         })?;
 
-    if affected == 0 {
-        log::warn!("删除便签失败：便签 {id} 不存在");
-        return Err(format!("便签不存在（id: {id}）"));
-    }
-
+    drop(conn);
+    push_note_undo(&state, NoteUndoAction::Permanent(vec![note]));
     Ok(())
 }
 
@@ -257,6 +274,15 @@ pub fn delete_notes(ids: Vec<i64>, state: tauri::State<AppState>) -> Result<usiz
         .db
         .lock()
         .map_err(|_| "数据库连接锁不可用".to_string())?;
+
+    // 删除前先抓取快照，供 Ctrl+Z 撤销恢复
+    let mut snapshots = Vec::new();
+    for id in &ids {
+        if let Some(note) = fetch_note(&conn, *id)? {
+            snapshots.push(note);
+        }
+    }
+
     let tx = conn
         .transaction()
         .map_err(|err| format!("开启批量删除事务失败：{err}"))?;
@@ -273,6 +299,10 @@ pub fn delete_notes(ids: Vec<i64>, state: tauri::State<AppState>) -> Result<usiz
 
     tx.commit()
         .map_err(|err| format!("提交批量删除事务失败：{err}"))?;
+    drop(conn);
+    if !snapshots.is_empty() {
+        push_note_undo(&state, NoteUndoAction::Permanent(snapshots));
+    }
     log::info!("批量删除永久便签 {} 条", deleted);
     Ok(deleted)
 }
@@ -284,13 +314,27 @@ pub fn delete_temp_notes(ids: Vec<i64>, state: tauri::State<AppState>) -> Result
         return Ok(0);
     }
 
-    let mut temps = state
-        .temp_notes
-        .lock()
-        .map_err(|_| "临时便签锁不可用".to_string())?;
-    let before = temps.len();
-    temps.retain(|note| !ids.contains(&note.id));
-    let deleted = before - temps.len();
+    let removed = {
+        let mut temps = state
+            .temp_notes
+            .lock()
+            .map_err(|_| "临时便签锁不可用".to_string())?;
+        let mut kept = Vec::with_capacity(temps.len());
+        let mut removed = Vec::new();
+        for note in temps.drain(..) {
+            if ids.contains(&note.id) {
+                removed.push(note);
+            } else {
+                kept.push(note);
+            }
+        }
+        *temps = kept;
+        removed
+    };
+    let deleted = removed.len();
+    if !removed.is_empty() {
+        push_note_undo(&state, NoteUndoAction::Temp(removed));
+    }
     log::info!("批量删除临时便签 {deleted} 条");
     Ok(deleted)
 }
@@ -323,7 +367,7 @@ pub fn create_temp_note(state: tauri::State<AppState>) -> Result<TempNote, Strin
         content: String::new(),
         tags: Vec::new(),
         category: String::new(),
-        ttl_hours: None,
+        ttl_seconds: None,
         expires_at: None,
         pinned: false,
         created_at: now,
@@ -369,16 +413,16 @@ pub fn update_temp_note(
     Ok(note.clone())
 }
 
-/// 设置临时便签的预计停留时间；hours 为 None 表示不限
+/// 设置临时便签的预计停留时间；seconds 为 None 表示不限
 #[tauri::command]
 pub fn set_temp_note_ttl(
     id: i64,
-    hours: Option<i64>,
+    seconds: Option<i64>,
     state: tauri::State<AppState>,
 ) -> Result<TempNote, String> {
-    let hours = match hours {
-        Some(value) if (1..=720).contains(&value) => Some(value),
-        Some(_) => return Err("停留时间需在 1–720 小时之间".to_string()),
+    let seconds = match seconds {
+        Some(value) if (1..=2_592_000).contains(&value) => Some(value),
+        Some(_) => return Err("停留时间需在 1 秒到 720 小时之间".to_string()),
         None => None,
     };
 
@@ -391,8 +435,8 @@ pub fn set_temp_note_ttl(
         .find(|note| note.id == id)
         .ok_or_else(|| format!("临时便签不存在（id: {id}）"))?;
 
-    note.ttl_hours = hours;
-    note.expires_at = hours.map(|value| now_millis() + value * 3_600_000);
+    note.ttl_seconds = seconds;
+    note.expires_at = seconds.map(|value| now_millis() + value * 1_000);
     Ok(note.clone())
 }
 
@@ -448,16 +492,113 @@ pub fn set_note_pinned(
 /// 删除临时便签；只改内存
 #[tauri::command]
 pub fn delete_temp_note(id: i64, state: tauri::State<AppState>) -> Result<(), String> {
-    let mut notes = state
-        .temp_notes
-        .lock()
-        .map_err(|_| "临时便签锁不可用".to_string())?;
-    let before = notes.len();
-    notes.retain(|note| note.id != id);
-    if notes.len() == before {
-        return Err(format!("临时便签不存在（id: {id}）"));
-    }
+    let removed = {
+        let mut notes = state
+            .temp_notes
+            .lock()
+            .map_err(|_| "临时便签锁不可用".to_string())?;
+        let Some(index) = notes.iter().position(|note| note.id == id) else {
+            return Err(format!("临时便签不存在（id: {id}）"));
+        };
+        notes.remove(index)
+    };
+    push_note_undo(&state, NoteUndoAction::Temp(vec![removed]));
     Ok(())
+}
+
+/// 撤销最近一次便签删除的结果
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteUndoResult {
+    /// 恢复的便签类型：temp / permanent
+    pub kind: String,
+    /// 恢复的便签 id，按删除前顺序
+    pub ids: Vec<i64>,
+    /// 给日志与提示用的说明文字
+    pub message: String,
+}
+
+/// 撤销最近一次便签删除；没有可撤销操作时返回 None
+#[tauri::command]
+pub fn undo_note_delete(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+) -> Result<Option<NoteUndoResult>, String> {
+    let action = {
+        let mut undo = state
+            .note_undo
+            .lock()
+            .map_err(|_| "撤销栈锁不可用".to_string())?;
+        undo.pop()
+    };
+    let Some(action) = action else {
+        return Ok(None);
+    };
+
+    match action {
+        NoteUndoAction::Permanent(notes) => {
+            let mut conn = state
+                .db
+                .lock()
+                .map_err(|_| "数据库连接锁不可用".to_string())?;
+            let tx = conn
+                .transaction()
+                .map_err(|err| format!("开启撤销事务失败：{err}"))?;
+            for note in &notes {
+                tx.execute(
+                    "INSERT OR REPLACE INTO notes \
+                     (id, title, content, tags, category, created_at, updated_at, pinned) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        note.id,
+                        note.title,
+                        note.content,
+                        tags_json(&note.tags),
+                        note.category,
+                        note.created_at,
+                        note.updated_at,
+                        note.pinned
+                    ],
+                )
+                .map_err(|err| {
+                    log::error!("恢复永久便签 {} 失败：{err}", note.id);
+                    format!("恢复便签失败：{err}")
+                })?;
+            }
+            tx.commit()
+                .map_err(|err| format!("提交撤销事务失败：{err}"))?;
+            drop(conn);
+            emit_notes_updated(&app);
+            let ids: Vec<i64> = notes.iter().map(|note| note.id).collect();
+            log::info!("已撤销删除永久便签 {} 条", ids.len());
+            Ok(Some(NoteUndoResult {
+                kind: "permanent".to_string(),
+                message: format!("已恢复 {} 条永久便签", ids.len()),
+                ids,
+            }))
+        }
+        NoteUndoAction::Temp(notes) => {
+            let ids: Vec<i64> = notes.iter().map(|note| note.id).collect();
+            {
+                let mut temps = state
+                    .temp_notes
+                    .lock()
+                    .map_err(|_| "临时便签锁不可用".to_string())?;
+                for note in notes {
+                    if !temps.iter().any(|item| item.id == note.id) {
+                        temps.push(note);
+                    }
+                }
+            }
+            emit_temp_notes_updated(&app);
+            log::info!("已撤销删除临时便签 {} 条", ids.len());
+            Ok(Some(NoteUndoResult {
+                kind: "temp".to_string(),
+                message: format!("已恢复 {} 条临时便签", ids.len()),
+                ids,
+            }))
+        }
+    }
 }
 
 /// 升华核心逻辑：供命令与关机保护共用；事务提交成功后才从内存移除

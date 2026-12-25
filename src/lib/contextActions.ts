@@ -27,3 +27,17 @@ export function registerContextActions(
     )
   }
 }
+
+/// 右键「粘贴」在剪贴板没有文本时尝试的处理器，返回 true 表示已处理
+export type PasteHandler = (field: EditableField) => boolean | Promise<boolean>
+
+/// 当前视图注册的粘贴处理器
+export const pasteHandlers = ref<PasteHandler[]>([])
+
+/// 注册粘贴处理器，返回注销函数
+export function registerPasteHandler(handler: PasteHandler): () => void {
+  pasteHandlers.value = [...pasteHandlers.value, handler]
+  return () => {
+    pasteHandlers.value = pasteHandlers.value.filter((item) => item !== handler)
+  }
+}

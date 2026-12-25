@@ -45,14 +45,24 @@ export interface TempNote {
   content: string
   tags: string[]
   category: string
-  /// 预计停留小时数；null 表示不限
-  ttlHours: number | null
+  /// 预计停留秒数；null 表示不限
+  ttlSeconds: number | null
   /// 到期时间（毫秒时间戳）；null 表示不限
   expiresAt: number | null
   /// 是否置顶；置顶便签排在列表最前
   pinned: boolean
   createdAt: number
   updatedAt: number
+}
+
+/// 撤销便签删除的结果
+export interface NoteUndoResult {
+  /// 恢复的便签类型：temp / permanent
+  kind: NoteKind
+  /// 恢复的便签 id，按删除前顺序
+  ids: number[]
+  /// 给日志与提示用的说明文字
+  message: string
 }
 
 /// 与后端 TempFile 结构一致（Rust 侧 serde camelCase）
@@ -241,6 +251,12 @@ export interface Settings {
   sharePermanent: boolean
   /// 收取：允许同局域网设备通过浏览器发送备忘文本
   receiveEnabled: boolean
+  /// 收取服务端口，范围 1024–65535
+  receivePort: number
+  /// 收取页面是否开启密码保护
+  receivePasswordEnabled: boolean
+  /// 收取页面访问密码
+  receivePassword: string
   /// P2 预留：边缘感应宽度
   edgeSenseWidth: number
   /// P2 预留：边缘触发时序
@@ -274,6 +290,16 @@ export interface StorageInfo {
   defaultPath: string
   isCustom: boolean
 }
+
+/// 保存到数据目录 images 子目录的便签图片
+export interface SavedImage {
+  /// Markdown 中引用的相对路径，如 images/img-xxx.png
+  relativePath: string
+  fileName: string
+}
+
+/// 删除数据范围：仅数据库 / 仅图片 / 全部
+export type DeleteDataScope = 'database' | 'images' | 'all'
 
 /// 近 30 天本地习惯摘要（Rust 侧 serde camelCase）
 export interface HabitSummary {

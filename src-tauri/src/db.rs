@@ -147,6 +147,15 @@ const MIGRATIONS: &[&str] = &[
     r#"
     INSERT OR IGNORE INTO settings (key, value) VALUES ('receive_enabled', 'false');
     "#,
+    // v18：收取服务端口，默认 8788（与文件分享 8787 错开）
+    r#"
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('receive_port', '8788');
+    "#,
+    // v19：收取密码保护，默认关闭
+    r#"
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('receive_password_enabled', 'false');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('receive_password', '');
+    "#,
 ];
 
 /// 打开（或创建）数据库并执行迁移

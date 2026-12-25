@@ -5,6 +5,7 @@ import {
   aiTestConnection,
   clearHabitStats,
   createMacro,
+  deleteAppData,
   deleteMacro,
   getHabitSummary,
   getReceiveStatus,
@@ -23,6 +24,7 @@ import {
 } from '../../lib/api'
 import { t } from '../../lib/i18n'
 import type {
+  DeleteDataScope,
   HabitSummary,
   Language,
   Macro,
@@ -236,6 +238,144 @@ async function confirmStorageMigration() {
   }
 }
 
+/* ---------- 删除数据 ---------- */
+
+const deleteDialogOpen = ref(false)
+const deleteDataConfirm = ref<DeleteDataScope | null>(null)
+const deletingData = ref(false)
+const deleteDataError = ref('')
+const deleteDataNotice = ref('')
+/// 删除成功提示自动消失计时器
+let deleteDataNoticeTimer = -1
+
+function showDeleteDataNotice(text: string) {
+  deleteDataNotice.value = text
+  if (deleteDataNoticeTimer !== -1) {
+    window.clearTimeout(deleteDataNoticeTimer)
+  }
+  deleteDataNoticeTimer = window.setTimeout(() => {
+    deleteDataNotice.value = ''
+    deleteDataNoticeTimer = -1
+  }, 3000)
+}
+
+function clearDeleteDataNotice() {
+  deleteDataNotice.value = ''
+  if (deleteDataNoticeTimer !== -1) {
+    window.clearTimeout(deleteDataNoticeTimer)
+    deleteDataNoticeTimer = -1
+  }
+}
+
+const deleteConfirmTitle = computed(() => {
+  switch (deleteDataConfirm.value) {
+    case 'database':
+      return t('确认删除数据库？', 'Delete the database?')
+    case 'images':
+      return t('确认删除全部图片？', 'Delete all images?')
+    case 'all':
+      return t('确认删除全部数据？', 'Delete all data?')
+    default:
+      return ''
+  }
+})
+
+const deleteConfirmHint = computed(() => {
+  switch (deleteDataConfirm.value) {
+    case 'database':
+      return t(
+        '将永久删除所有永久便签、文件索引、剪贴板历史、宏、自定义功能与设置，未升华的临时便签也会丢失；应用会自动重启并恢复默认设置。',
+        'All permanent notes, file index, clipboard history, macros, custom actions and settings will be permanently deleted, and temporary notes will be lost. The app restarts with default settings.',
+      )
+    case 'images':
+      return t(
+        '将永久删除数据目录 images 下的全部图片，正文中的图片引用将失效。',
+        'All images under the data folder’s images directory will be permanently deleted, and image references in notes will stop working.',
+      )
+    case 'all':
+      return t(
+        '将永久删除数据库与全部图片，未升华的临时便签也会丢失；应用会自动重启并恢复默认设置。',
+        'The database and all images will be permanently deleted, and temporary notes will be lost. The app restarts with default settings.',
+      )
+    default:
+      return ''
+  }
+})
+
+function openDeleteDataDialog() {
+  if (deletingData.value) {
+    return
+  }
+  deleteDataError.value = ''
+  clearDeleteDataNotice()
+  deleteDataConfirm.value = null
+  deleteDialogOpen.value = true
+}
+
+/// Esc 只操作弹窗（确认步骤返回选择步骤），不触发全局隐藏窗口
+function onDeleteDialogKeydown(event: KeyboardEvent) {
+  if (!deleteDialogOpen.value || event.key !== 'Escape') {
+    return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  if (deletingData.value) {
+    return
+  }
+  if (deleteDataConfirm.value !== null) {
+    deleteDataConfirm.value = null
+  } else {
+    deleteDialogOpen.value = false
+  }
+}
+
+watch(deleteDialogOpen, (open) => {
+  if (open) {
+    window.addEventListener('keydown', onDeleteDialogKeydown, true)
+  } else {
+    window.removeEventListener('keydown', onDeleteDialogKeydown, true)
+  }
+})
+
+function closeDeleteDataDialog() {
+  if (deletingData.value) {
+    return
+  }
+  deleteDialogOpen.value = false
+  deleteDataConfirm.value = null
+}
+
+async function confirmDeleteData() {
+  const scope = deleteDataConfirm.value
+  if (!scope || deletingData.value) {
+    return
+  }
+  deletingData.value = true
+  deleteDataError.value = ''
+  try {
+    await deleteAppData(scope)
+    deleteDialogOpen.value = false
+    deleteDataConfirm.value = null
+    if (scope === 'images') {
+      showDeleteDataNotice(t('已删除全部便签图片', 'All note images were deleted'))
+    } else {
+      // 删除数据库或全部数据后由后端异步重启应用
+      showDeleteDataNotice(t('正在重启应用…', 'Restarting the app…'))
+      await restartApp()
+    }
+  } catch (error) {
+    deleteDialogOpen.value = false
+    deleteDataConfirm.value = null
+    deleteDataError.value = errorText(
+      error,
+      t('删除数据失败', 'Failed to delete data'),
+    )
+    console.warn('[settings] 删除数据失败', error)
+  } finally {
+    deletingData.value = false
+  }
+}
+
 /* ---------- 快捷键录制 ---------- */
 
 const recording = ref(false)
@@ -391,6 +531,11 @@ watch(
 onUnmounted(() => {
   stopRecording()
   stopMacroRecording()
+  clearReceiveStatusRetry()
+  if (deleteDataNoticeTimer !== -1) {
+    window.clearTimeout(deleteDataNoticeTimer)
+    deleteDataNoticeTimer = -1
+  }
 })
 
 /* ---------- 边缘触发设置 ---------- */
@@ -1447,24 +1592,224 @@ async function commitShareTunnelUrl() {
 const receiveInfo = ref<ReceiveInfo | null>(null)
 const receiveSettingsError = ref('')
 const savingReceive = ref(false)
+const receivePort = ref(String(settingsStore.settings.receivePort))
+const receivePassword = ref(settingsStore.settings.receivePassword)
+const savingReceivePassword = ref(false)
+const receivePasswordInputEl = ref<HTMLInputElement | null>(null)
 
-/// 开启收取后同步服务状态：服务可能因端口占用而未能启动
 watch(
-  () => settingsStore.settings.receiveEnabled,
-  (enabled) => {
-    if (!enabled) {
-      receiveInfo.value = null
+  () => settingsStore.settings.receivePort,
+  (value) => {
+    receivePort.value = String(value)
+  },
+)
+watch(
+  () => settingsStore.settings.receivePassword,
+  (value) => {
+    receivePassword.value = value
+  },
+)
+
+/// 切换收取密码保护；开启前要求已填写密码
+async function onReceivePasswordEnabledChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = input.checked
+  const current = settingsStore.settings.receivePasswordEnabled
+  if (next === current) {
+    return
+  }
+  if (next) {
+    // 输入框失焦保存与开关点击可能同时发生，先确保密码已落库再开启
+    if (receivePassword.value !== settingsStore.settings.receivePassword) {
+      const saved = await commitReceivePassword()
+      if (!saved) {
+        input.checked = false
+        return
+      }
+    }
+    if (settingsStore.settings.receivePassword.trim() === '') {
+      input.checked = false
+      receiveSettingsError.value = t(
+        '请先填写访问密码',
+        'Set an access password first',
+      )
+      receivePasswordInputEl.value?.focus()
       return
     }
-    void getReceiveStatus()
-      .then((info) => {
-        receiveInfo.value = info
-      })
-      .catch((error) => {
-        console.warn('[settings] 读取收取状态失败', error)
-      })
+  }
+
+  savingReceivePassword.value = true
+  receiveSettingsError.value = ''
+  try {
+    await saveSetting('receive_password_enabled', next ? 'true' : 'false')
+    settingsStore.updateLocal({ receivePasswordEnabled: next })
+  } catch (error) {
+    input.checked = current
+    receiveSettingsError.value = errorText(
+      error,
+      t('切换密码保护失败', 'Failed to toggle password protection'),
+    )
+    console.warn('[settings] 切换收取密码保护失败', error)
+  } finally {
+    savingReceivePassword.value = false
+  }
+}
+
+/// 保存收取访问密码；修改后立即生效，无需重启服务
+async function commitReceivePassword(): Promise<boolean> {
+  const value = receivePassword.value
+  if (value === settingsStore.settings.receivePassword) {
+    return true
+  }
+  if (Array.from(value).length > 128) {
+    receiveSettingsError.value = t(
+      '密码长度不能超过 128 个字符',
+      'Password cannot exceed 128 characters',
+    )
+    receivePassword.value = settingsStore.settings.receivePassword
+    return false
+  }
+  if (
+    value.trim() === '' &&
+    settingsStore.settings.receivePasswordEnabled
+  ) {
+    receiveSettingsError.value = t(
+      '密码保护开启时密码不能为空',
+      'Password cannot be empty while protection is on',
+    )
+    receivePassword.value = settingsStore.settings.receivePassword
+    return false
+  }
+
+  savingReceivePassword.value = true
+  receiveSettingsError.value = ''
+  try {
+    await saveSetting('receive_password', value)
+    settingsStore.updateLocal({ receivePassword: value })
+    return true
+  } catch (error) {
+    receivePassword.value = settingsStore.settings.receivePassword
+    receiveSettingsError.value = errorText(
+      error,
+      t('保存收取密码失败', 'Failed to save receive password'),
+    )
+    console.warn('[settings] 保存收取密码失败', error)
+    return false
+  } finally {
+    savingReceivePassword.value = false
+  }
+}
+
+/// 保存收取端口；服务开启中时自动重启以应用新端口
+async function commitReceivePort() {
+  const parsed = Number.parseInt(receivePort.value, 10)
+  if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
+    receiveSettingsError.value = t(
+      '端口需为 1024-65535 的整数',
+      'Port must be an integer from 1024 to 65535',
+    )
+    receivePort.value = String(settingsStore.settings.receivePort)
+    return
+  }
+  receivePort.value = String(parsed)
+  if (parsed === settingsStore.settings.receivePort) {
+    return
+  }
+
+  clearReceiveStatusRetry()
+  receiveStatusRetries = 0
+  savingReceive.value = true
+  receiveSettingsError.value = ''
+  try {
+    await saveSetting('receive_port', String(parsed))
+    settingsStore.updateLocal({ receivePort: parsed })
+    if (settingsStore.settings.receiveEnabled) {
+      // 端口变更需要重启收取服务才能生效
+      await stopReceive()
+      receiveInfo.value = null
+      try {
+        receiveInfo.value = await startReceive()
+      } catch (error) {
+        receiveSettingsError.value = errorText(
+          error,
+          t('启动收取服务失败', 'Failed to start receiving'),
+        )
+        console.warn('[settings] 重启收取服务失败', error)
+      }
+    }
+  } catch (error) {
+    receivePort.value = String(settingsStore.settings.receivePort)
+    receiveSettingsError.value = errorText(
+      error,
+      t('保存收取端口失败', 'Failed to save receive port'),
+    )
+    console.warn('[settings] 保存收取端口失败', error)
+  } finally {
+    savingReceive.value = false
+  }
+}
+
+/// 收取状态轮询参数：应用启动时服务可能尚未绑定完成，未激活时短间隔重试
+const RECEIVE_STATUS_RETRY_MS = 400
+const RECEIVE_STATUS_MAX_RETRIES = 8
+let receiveStatusTimer = -1
+let receiveStatusRetries = 0
+
+function clearReceiveStatusRetry() {
+  if (receiveStatusTimer !== -1) {
+    window.clearTimeout(receiveStatusTimer)
+    receiveStatusTimer = -1
+  }
+}
+
+/// 读取收取服务状态；未激活时自动重试，避免启动竞态误显示「端口被占用」
+async function refreshReceiveStatus() {
+  clearReceiveStatusRetry()
+  if (!settingsStore.settings.receiveEnabled) {
+    receiveInfo.value = null
+    receiveStatusRetries = 0
+    return
+  }
+  try {
+    const info = await getReceiveStatus()
+    receiveInfo.value = info
+    if (info.active) {
+      receiveStatusRetries = 0
+      return
+    }
+    if (receiveStatusRetries < RECEIVE_STATUS_MAX_RETRIES) {
+      receiveStatusRetries += 1
+      receiveStatusTimer = window.setTimeout(() => {
+        receiveStatusTimer = -1
+        void refreshReceiveStatus()
+      }, RECEIVE_STATUS_RETRY_MS)
+    }
+  } catch (error) {
+    console.warn('[settings] 读取收取状态失败', error)
+  }
+}
+
+/// 开启收取或设置加载后同步服务状态
+watch(
+  () => settingsStore.settings.receiveEnabled,
+  () => {
+    receiveStatusRetries = 0
+    void refreshReceiveStatus()
   },
   { immediate: true },
+)
+
+/// 打开设置面板时重新读取一次，确保显示的是当前服务状态
+watch(
+  () => uiStore.settingsOpen,
+  (open) => {
+    if (open) {
+      receiveStatusRetries = 0
+      void refreshReceiveStatus()
+    } else {
+      clearReceiveStatusRetry()
+    }
+  },
 )
 
 async function onReceiveChange(event: Event) {
@@ -1475,6 +1820,8 @@ async function onReceiveChange(event: Event) {
     return
   }
 
+  clearReceiveStatusRetry()
+  receiveStatusRetries = 0
   savingReceive.value = true
   receiveSettingsError.value = ''
   try {
@@ -1766,9 +2113,6 @@ async function confirmClearHabitStats() {
           >
             {{ languageError }}
           </p>
-          <p class="settings-hint">
-            {{ t('切换后立即生效。', 'Takes effect immediately.') }}
-          </p>
         </section>
 
         <section
@@ -1834,14 +2178,6 @@ async function confirmClearHabitStats() {
               @change="onAutoStartChange"
             >
           </div>
-          <p class="settings-hint">
-            {{
-              t(
-                '登录 Windows 后自动在托盘启动 CraftingTable。',
-                'Starts CraftingTable in the tray after you sign in to Windows.',
-              )
-            }}
-          </p>
           <p
             v-if="autoStartError"
             class="settings-error"
@@ -1873,14 +2209,6 @@ async function confirmClearHabitStats() {
               @change="onUpdateCheckChange"
             >
           </div>
-          <p class="settings-hint">
-            {{
-              t(
-                '启动时检查 GitHub 上的最新版本；发现新版本时显示提示，可一键前往下载。',
-                'Checks GitHub for the latest version at startup and offers a link to download it when available.',
-              )
-            }}
-          </p>
           <p
             v-if="updateCheckError"
             class="settings-error"
@@ -1933,7 +2261,7 @@ async function confirmClearHabitStats() {
               >
               <span>{{ t('迁移成功后删除旧数据', 'Delete old data after migration') }}</span>
             </label>
-            <p class="settings-hint storage-confirm-hint">
+            <p class="settings-hint">
               {{
                 deleteOldStorage
                   ? t(
@@ -1975,10 +2303,42 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                '便签、剪贴板、设置等本地数据保存在该目录；已索引的原始文件不会被移动。存在临时便签时无法迁移。',
-                'Local data such as notes, clipboard history, and settings is stored here. Indexed source files are not moved. Migration is blocked while temporary notes exist.',
+                '只迁移本地数据，不移动已索引的源文件。',
+                'Moves local data only; indexed source files are not touched.',
               )
             }}
+          </p>
+
+          <div class="settings-row">
+            <span class="settings-label">{{ t('删除数据', 'Delete data') }}</span>
+            <button
+              type="button"
+              class="settings-action danger"
+              :disabled="deletingData"
+              @click="openDeleteDataDialog"
+            >
+              {{ t('删除数据…', 'Delete data…') }}
+            </button>
+          </div>
+          <p class="settings-hint">
+            {{
+              t(
+                '可选择只删数据库、只删图片或全部删除。',
+                'You can choose to delete only the database, only images, or everything.',
+              )
+            }}
+          </p>
+          <p
+            v-if="deleteDataError"
+            class="settings-error"
+          >
+            {{ deleteDataError }}
+          </p>
+          <p
+            v-else-if="deleteDataNotice"
+            class="settings-hint"
+          >
+            {{ deleteDataNotice }}
           </p>
         </section>
 
@@ -2097,14 +2457,6 @@ async function confirmClearHabitStats() {
           >
             {{ uiScaleError }}
           </p>
-          <p class="settings-hint">
-            {{
-              t(
-                '修改后立即生效；缩放会同步调整主窗口尺寸与右侧触发区高度。',
-                'Changes apply immediately; scaling also adjusts the main window size and the trigger zone height.',
-              )
-            }}
-          </p>
         </section>
 
         <section
@@ -2184,8 +2536,8 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                '拖出文件夹时用 7-Zip 组件打包成 zip；关闭后按原目录结构直接拖出（由资源管理器复制）。',
-                'Folders are packed into a zip with the 7-Zip library. Turn this off to drag out the original folder structure instead.',
+                '关闭后按原目录结构直接拖出。',
+                'Off: drag out the original folder as-is.',
               )
             }}
           </p>
@@ -2294,8 +2646,8 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                '临时便签停止修改 3 秒后，从正文里识别你写的时间（如「1 小时后」「今晚 8 点」）并给出停留时长建议，不会自动设置；会产生额外 Token 消耗。',
-                'After you stop editing a temporary note for 3 seconds, the time you wrote (e.g. "in 1 hour", "tonight 8pm") is parsed into a suggested keep time. Never applied automatically; uses extra tokens.',
+                '仅给出建议，不会自动设置；会产生额外 Token 消耗。',
+                'Suggestions only, never applied automatically; uses extra tokens.',
               )
             }}
           </p>
@@ -2329,8 +2681,8 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                'AI 默认关闭；仅在点击「AI 整理 / AI 分组」或「测试连接」时联网，Key 仅保存在本地数据库。',
-                'AI is off by default. It only goes online when you click "AI organize / AI group" or "Test connection"; the key is stored only in the local database.',
+                '仅在主动点击时联网，Key 仅保存在本地。',
+                'Only goes online when you trigger it; the key stays local.',
               )
             }}
           </p>
@@ -2423,8 +2775,8 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                'OCR 默认关闭；在便签页点击「识图」选择图片后，才会把该图片发送到上述接口识别文字，结果直接写入一条临时便签。',
-                'OCR is off by default. When you click "OCR" in Notes and pick an image, only that image is sent to the endpoint above, and the recognized text is written into a temporary note.',
+                '仅在点击「识图」时联网，图片不会保存。',
+                'Only goes online when you click "OCR"; images are not saved.',
               )
             }}
           </p>
@@ -2458,12 +2810,7 @@ async function confirmClearHabitStats() {
             v-else-if="macros.length === 0 && !macroDraft"
             class="settings-hint"
           >
-            {{
-              t(
-                '还没有宏。宏可以把全局快捷键绑定到一组动作。',
-                'No macros yet. A macro binds a global shortcut to a set of actions.',
-              )
-            }}
+            {{ t('还没有宏。', 'No macros yet.') }}
           </p>
 
           <div
@@ -2898,17 +3245,8 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                '软件不内置内网穿透：请自行通过公网 IP + 端口转发，或使用第三方隧道工具把本机端口 {port} 映射到公网，再填写对应的公网地址。',
-                'No built-in tunneling: forward local port {port} via a public IP/port forwarding or a third-party tunnel, then enter the matching public address here.',
-                { port: String(settingsStore.settings.sharePort) },
-              )
-            }}
-          </p>
-          <p class="settings-hint">
-            {{
-              t(
-                '修改端口、公网地址或有效期后，需要停止并重新开始分享才会生效。',
-                'After changing the port, public address, or expiry, stop and restart sharing for the change to take effect.',
+                '修改后需重新开始分享才会生效。',
+                'Restart sharing for changes to take effect.',
               )
             }}
           </p>
@@ -2940,8 +3278,71 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                '开启后，同一局域网的手机或电脑可用浏览器打开下面的地址，把文字发送到本机，内容会自动加入临时便签；默认关闭，只在应用运行期间有效。',
-                'When enabled, a phone or another computer on the same LAN can open the address below and send text to this computer; the text becomes a temporary note. Off by default and only available while the app is running.',
+                '同一局域网的设备可用浏览器发送文字到临时便签；应用退出后停止服务。',
+                'Devices on the same LAN can send text to temporary notes via a browser; stops when the app exits.',
+              )
+            }}
+          </p>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="receive-port"
+            >
+              {{ t('端口', 'Port') }}
+            </label>
+            <input
+              id="receive-port"
+              v-model="receivePort"
+              class="text-input"
+              type="number"
+              min="1024"
+              max="65535"
+              :disabled="savingReceive"
+              @change="commitReceivePort"
+              @blur="commitReceivePort"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="receive-password-enabled"
+            >
+              {{ t('密码保护', 'Password protection') }}
+            </label>
+            <input
+              id="receive-password-enabled"
+              class="settings-toggle"
+              type="checkbox"
+              :checked="settingsStore.settings.receivePasswordEnabled"
+              :disabled="savingReceivePassword"
+              @change="onReceivePasswordEnabledChange"
+            >
+          </div>
+          <div class="settings-row">
+            <label
+              class="settings-label"
+              for="receive-password"
+            >
+              {{ t('访问密码', 'Access password') }}
+            </label>
+            <input
+              id="receive-password"
+              ref="receivePasswordInputEl"
+              v-model="receivePassword"
+              class="text-input"
+              type="password"
+              autocomplete="new-password"
+              :placeholder="t('未设置', 'Not set')"
+              :disabled="savingReceivePassword"
+              @change="commitReceivePassword"
+              @blur="commitReceivePassword"
+            >
+          </div>
+          <p class="settings-hint">
+            {{
+              t(
+                '开启后访问页面需输入密码；修改密码后立即生效。',
+                'When enabled, the page requires the password; password changes take effect immediately.',
               )
             }}
           </p>
@@ -2965,8 +3366,9 @@ async function confirmClearHabitStats() {
                 receiveInfo?.active
                   ? ''
                   : t(
-                      '服务未启动，端口 8788 可能被占用',
-                      'Service not running; port 8788 may be in use',
+                      '服务未启动，端口 {port} 可能被占用',
+                      'Service not running; port {port} may be in use',
+                      { port: settingsStore.settings.receivePort },
                     )
               "
               @focus="selectReceiveUrl"
@@ -2980,10 +3382,17 @@ async function confirmClearHabitStats() {
           </p>
           <p class="settings-hint">
             {{
-              t(
-                '服务端口为 8788，不设密码：请只在可信网络内开启。启用“公网分享”并填写公网地址后，这里也会使用该地址，需自行把端口 8788 转发到本机。',
-                'The service listens on port 8788 without a password, so only enable it on trusted networks. When public sharing is enabled with a public address, that address is shown here too; forward port 8788 to this computer yourself.',
-              )
+              settingsStore.settings.receivePasswordEnabled
+                ? t(
+                    '端口 {port}，已开启密码保护。',
+                    'Port {port}, password protection is on.',
+                    { port: settingsStore.settings.receivePort },
+                  )
+                : t(
+                    '端口 {port}，未设置密码保护，请仅在可信网络内开启。',
+                    'Port {port}, no password protection — only enable on trusted networks.',
+                    { port: settingsStore.settings.receivePort },
+                  )
             }}
           </p>
         </section>
@@ -3038,8 +3447,8 @@ async function confirmClearHabitStats() {
           <p class="settings-hint">
             {{
               t(
-                '关闭后不再提示；每天最多一次，仅在窗口隐藏时提醒。',
-                'When off, hints stop; at most once a day, only while the window is hidden.',
+                '每天最多一次，仅在窗口隐藏时提醒。',
+                'At most once a day, only while the window is hidden.',
               )
             }}
           </p>
@@ -3187,18 +3596,129 @@ async function confirmClearHabitStats() {
           >
             {{ accentError }}
           </p>
-          <p class="settings-hint">
-            {{
-              t(
-                '主题色立即生效，并随主题设置适配浅色与深色。',
-                'The accent color applies immediately and adapts to light and dark themes.',
-              )
-            }}
-          </p>
         </section>
           </div>
         </Transition>
       </div>
+
+      <Teleport to="body">
+        <div
+          v-if="deleteDialogOpen"
+          class="data-dialog-overlay"
+          @click.self="closeDeleteDataDialog"
+        >
+          <div
+            class="data-dialog-card"
+            role="dialog"
+            aria-modal="true"
+            :aria-label="t('删除数据', 'Delete data')"
+          >
+            <template v-if="deleteDataConfirm === null">
+              <p class="data-dialog-title">
+                {{ t('删除数据', 'Delete data') }}
+              </p>
+              <p class="data-dialog-hint">
+                {{
+                  t(
+                    '请选择要删除的内容，删除后无法恢复。',
+                    'Choose what to delete. This cannot be undone.',
+                  )
+                }}
+              </p>
+              <div class="data-dialog-options">
+                <button
+                  type="button"
+                  class="data-option"
+                  @click="deleteDataConfirm = 'database'"
+                >
+                  <strong>{{ t('只删数据库', 'Database only') }}</strong>
+                  <span>
+                    {{
+                      t(
+                        '永久便签、文件索引、剪贴板历史、宏、自定义功能与设置',
+                        'Permanent notes, file index, clipboard history, macros, custom actions and settings',
+                      )
+                    }}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="data-option"
+                  @click="deleteDataConfirm = 'images'"
+                >
+                  <strong>{{ t('只删照片', 'Images only') }}</strong>
+                  <span>
+                    {{
+                      t(
+                        '便签正文中插入的图片',
+                        'Images inserted into notes',
+                      )
+                    }}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="data-option danger"
+                  @click="deleteDataConfirm = 'all'"
+                >
+                  <strong>{{ t('全部删除', 'Delete all') }}</strong>
+                  <span>
+                    {{
+                      t(
+                        '数据库与全部图片一并删除',
+                        'Both the database and all images',
+                      )
+                    }}
+                  </span>
+                </button>
+              </div>
+              <div class="data-dialog-actions">
+                <button
+                  type="button"
+                  class="plain-btn"
+                  @click="closeDeleteDataDialog"
+                >
+                  {{ t('取消', 'Cancel') }}
+                </button>
+              </div>
+            </template>
+
+            <template v-else>
+              <p class="data-dialog-title">
+                {{ deleteConfirmTitle }}
+              </p>
+              <p class="data-dialog-hint">
+                {{ deleteConfirmHint }}
+              </p>
+              <p class="data-dialog-warning">
+                {{ t('此操作无法恢复。', 'This cannot be undone.') }}
+              </p>
+              <div class="data-dialog-actions">
+                <button
+                  type="button"
+                  class="plain-btn"
+                  :disabled="deletingData"
+                  @click="deleteDataConfirm = null"
+                >
+                  {{ t('取消', 'Cancel') }}
+                </button>
+                <button
+                  type="button"
+                  class="danger-btn"
+                  :disabled="deletingData"
+                  @click="confirmDeleteData"
+                >
+                  {{
+                    deletingData
+                      ? t('删除中…', 'Deleting…')
+                      : t('确认删除', 'Delete')
+                  }}
+                </button>
+              </div>
+            </template>
+          </div>
+        </div>
+      </Teleport>
     </aside>
   </Transition>
 </template>
@@ -3219,7 +3739,6 @@ async function confirmClearHabitStats() {
 }
 
 .storage-confirm {
-  margin-top: 10px;
   padding: 10px;
   border: 1px solid var(--divider);
   border-radius: 10px;
@@ -3238,18 +3757,12 @@ async function confirmClearHabitStats() {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 10px;
   color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
 }
 
-.storage-confirm-hint {
-  margin-top: 6px;
-}
-
 .habit-summary {
-  margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--divider);
 }
@@ -3265,7 +3778,6 @@ async function confirmClearHabitStats() {
 }
 
 .habit-clear-row {
-  margin-top: 10px;
   justify-content: flex-end;
 }
 
@@ -3277,5 +3789,130 @@ async function confirmClearHabitStats() {
 .settings-action.danger:hover:not(:disabled) {
   background: rgb(196 106 106 / 12%);
   color: #c46a6a;
+}
+
+/* 删除数据弹窗：两步确认，覆盖整个窗口 */
+.data-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(12, 12, 20, 0.24);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  animation: overlay-fade-in 0.16s ease both;
+}
+
+.data-dialog-card {
+  width: 100%;
+  max-width: 290px;
+  padding: 14px;
+  border: 1px solid var(--divider);
+  border-radius: 12px;
+  background: var(--panel-bg);
+  box-shadow: var(--shadow);
+  animation: dialog-pop-in 0.18s ease both;
+}
+
+.data-dialog-title {
+  margin: 0 0 6px;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.data-dialog-hint {
+  margin: 0 0 10px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.data-dialog-warning {
+  margin: 0 0 12px;
+  color: #c46a6a;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.data-dialog-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.data-option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--divider);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.data-option strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.data-option span {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.data-option:hover {
+  background: var(--surface-hover);
+}
+
+.data-option.danger strong {
+  color: #c46a6a;
+}
+
+.data-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.plain-btn,
+.danger-btn {
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.plain-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.plain-btn:disabled,
+.danger-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.danger-btn {
+  border-color: transparent;
+  background: #b95555;
+  color: #fff;
+}
+
+.danger-btn:hover:not(:disabled) {
+  background: #a64848;
 }
 </style>
