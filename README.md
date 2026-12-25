@@ -4,7 +4,7 @@
 
 ![CraftingTable 主界面](./screenshots/main-window.png)
 
-- 当前版本：**1.2.0**
+- 当前版本：**1.2.1**
 - [下载最新版本](https://github.com/xiaopangxie123/CraftingTable/releases)
 - [使用文档（Wiki）](https://github.com/xiaopangxie123/CraftingTable/wiki)
 - [更新日志](./CHANGELOG.md)

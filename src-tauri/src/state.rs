@@ -98,6 +98,8 @@ pub struct AppState {
     pub edge_zone_offset_percent: AtomicI64,
     /// 主窗口与触发区缩放百分比，由设置 ui_scale_percent 同步
     pub ui_scale_percent: AtomicI64,
+    /// 本次启动是否为首次启动（启动时数据库文件尚不存在），由欢迎弹窗读取并消费
+    pub first_launch: AtomicBool,
 }
 
 /// 默认数据目录；获取系统目录失败时退回到当前工作目录

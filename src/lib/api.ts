@@ -38,6 +38,21 @@ export function toggleMainWindow(): Promise<void> {
   return invokeCommand<void>('toggle_main_window')
 }
 
+/// 主动显示主窗口（停靠右侧、不抢占焦点），首次启动欢迎提示用
+export function showMainWindow(): Promise<void> {
+  return invokeCommand<void>('show_main_window')
+}
+
+/// 读取并消费首次启动标记；仅首次启动返回 true
+export function takeFirstLaunch(): Promise<boolean> {
+  return invokeCommand<boolean>('take_first_launch')
+}
+
+/// 用系统浏览器打开 GitHub 上的 README
+export function openReadme(): Promise<void> {
+  return invokeCommand<void>('open_readme')
+}
+
 export function updateShortcut(newShortcut: string): Promise<void> {
   return invokeCommand<void>('update_shortcut', { newShortcut })
 }

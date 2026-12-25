@@ -14,4 +14,5 @@ pub mod settings;
 pub mod shutdown;
 pub mod storage;
 pub mod update;
+pub mod welcome;
 pub mod window;

@@ -1266,6 +1266,12 @@ pub fn toggle_main_window(app: AppHandle) -> Result<(), String> {
     toggle_main_window_impl(&app)
 }
 
+/// 主动显示主窗口并停靠右侧（不抢占焦点）；首次启动欢迎提示时调用
+#[tauri::command]
+pub fn show_main_window(app: AppHandle) {
+    reveal_main(&app);
+}
+
 #[tauri::command]
 pub fn hide_main_window(app: AppHandle) -> Result<(), String> {
     hide_main_window_impl(&app)

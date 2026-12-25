@@ -83,6 +83,8 @@ pub fn run() {
                 Ok(storage) => storage,
                 Err(err) => return Err(startup_failed(app.handle(), &err)),
             };
+            // 数据库文件尚不存在即视为首次启动，供前端弹出欢迎提示
+            let first_launch = !storage.db.exists();
             // 上次迁移若选择删除旧数据，此时旧数据库已关闭，可以安全清理
             state::process_cleanup(app.handle(), &storage.db);
             let conn = match db::open(&storage.db) {
@@ -106,6 +108,7 @@ pub fn run() {
                 edge_trigger_delay_ms: std::sync::atomic::AtomicI64::new(150),
                 edge_zone_offset_percent: std::sync::atomic::AtomicI64::new(0),
                 ui_scale_percent: std::sync::atomic::AtomicI64::new(100),
+                first_launch: std::sync::atomic::AtomicBool::new(first_launch),
             };
             log::info!("数据目录：{}", app_state.storage.root.display());
             if let Err(err) = commands::autostart::sync_auto_start(&app_state) {
@@ -266,10 +269,13 @@ pub fn run() {
             commands::habit::get_habit_summary,
             commands::habit::clear_habit_stats,
             commands::window::toggle_main_window,
+            commands::window::show_main_window,
             commands::window::hide_main_window,
             commands::window::pin_main_window,
             commands::window::update_shortcut,
             commands::window::tray_menu_action,
+            commands::welcome::take_first_launch,
+            commands::welcome::open_readme,
             commands::storage::get_storage_info,
             commands::storage::migrate_storage,
             commands::storage::restart_app,
